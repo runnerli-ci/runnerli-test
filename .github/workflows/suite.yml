@@ -1,0 +1,345 @@
+# runner.li GitHub acceptance suite. The GitHub counterpart of
+# test/ci-suite/ (Forgejo) in codey-runner and of aarno.aukia/runnerli-test
+# (GitLab). Start it with ./run.sh or "Run workflow" in the Actions tab.
+# Lines starting with RESULT or INFO are what run.sh reports.
+#
+# Three groups of jobs:
+#   check-*    the platform checks every forge's suite runs
+#   vshn-*     job types of our own GitHub tenant (vshn/landingpager)
+#   release-*  job types of a typical image-and-chart release workflow
+#              (matrix multi-arch builds, Helm charts on GHCR, goreleaser)
+#
+# Only workflow_dispatch: a push or a fork's pull request starts nothing, so
+# nobody outside the org can start a job on the pilot's runners.
+name: suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (runnerli for the pilot, ubuntu-latest for GitHub's runners as a baseline)
+        default: runnerli
+      node_ip:
+        description: "public IP of the host the job runs on (empty: the job's egress address)"
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # -------------------------------------------------------------------------
+  # Platform checks
+  # -------------------------------------------------------------------------
+  check-hello:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: |
+          echo "RESULT hello pass"
+          echo "INFO kernel $(uname -r) nproc $(nproc) runner ${RUNNER_NAME} environment ${{ runner.environment }}"
+
+  check-docker:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: docker version --format 'INFO docker server {{.Server.Version}}'
+      - run: |
+          mkdir b && cd b
+          printf 'FROM alpine AS a\nRUN apk add --no-cache curl >/dev/null && echo built > /x\nFROM alpine\nCOPY --from=a /x /x\nCMD cat /x\n' > Dockerfile
+          docker build -t smoke . && docker run --rm smoke
+          docker buildx version && docker buildx build -t smoke-bx .
+          echo "RESULT docker-build pass"
+      # GITHUB_TOKEN with packages: write pushes to the repository's own
+      # package; no stored secret.
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag smoke "$IMAGE/smoke:ci" && docker push "$IMAGE/smoke:ci"
+          echo "RESULT docker-push-ghcr pass"
+
+  check-services:
+    runs-on: ${{ inputs.runner }}
+    container: {image: "postgres:17-alpine"}
+    defaults: {run: {shell: sh}}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_PASSWORD: ci}
+    steps:
+      - name: by name
+        run: for i in $(seq 1 20); do pg_isready -h postgres && echo "RESULT services-by-name pass" && exit 0; sleep 2; done; echo "RESULT services-by-name fail"; exit 1
+      - name: by localhost (informational)
+        continue-on-error: true
+        run: pg_isready -h 127.0.0.1 && echo "INFO services-by-localhost yes" || echo "INFO services-by-localhost no"
+
+  check-compose-and-networks:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: |
+          docker network create t
+          docker run -d --name web --network t nginx:alpine
+          sleep 3
+          docker run --rm --network t alpine wget -qO- -T 5 http://web | grep -q '<title>' && echo "RESULT network-by-name pass" || { echo "RESULT network-by-name fail"; exit 1; }
+          docker run --rm --network t alpine wget -qO- -T 5 https://api.github.com/zen && echo && echo "RESULT network-egress pass" || { echo "RESULT network-egress fail"; exit 1; }
+      - run: |
+          printf 'services:\n  web:\n    image: nginx:alpine\n  probe:\n    image: alpine\n    depends_on: [web]\n    command: sh -c "sleep 2; wget -qO- -T 5 http://web >/dev/null && echo compose-ok"\n' > compose.yaml
+          docker compose up --abort-on-container-exit --exit-code-from probe | tee out.txt
+          grep -q compose-ok out.txt && echo "RESULT compose pass"
+
+  # GitHub's cache service carries over between jobs on our runners, as on
+  # GitHub's own (docs.runner.li, Job environment, Cache).
+  check-cache-write:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: mkdir -p c && echo "${{ github.run_id }}" > c/stamp
+      - uses: actions/cache/save@v4
+        with: {path: c, key: "stamp-${{ github.run_id }}-${{ github.run_attempt }}"}
+
+  check-cache-read:
+    runs-on: ${{ inputs.runner }}
+    needs: check-cache-write
+    steps:
+      - uses: actions/cache/restore@v4
+        id: c
+        with: {path: c, key: "stamp-${{ github.run_id }}-${{ github.run_attempt }}"}
+      - run: |
+          [ "${{ steps.c.outputs.cache-hit }}" = true ] && grep -qx "${{ github.run_id }}" c/stamp \
+            && echo "RESULT cache-carries-over pass" || { echo "RESULT cache-carries-over fail"; exit 1; }
+
+  check-artifacts-write:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: echo "${{ github.run_id }}" > a.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: a, path: a.txt, retention-days: 1}
+
+  check-artifacts-read:
+    runs-on: ${{ inputs.runner }}
+    needs: check-artifacts-write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: a, path: out}
+      - run: grep -qx "${{ github.run_id }}" out/a.txt && echo "RESULT artifacts pass"
+
+  check-limits:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: |
+          echo "INFO nproc $(nproc)"
+          echo "INFO cpu.max $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo n/a)"
+          echo "INFO memory.max $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
+          echo "INFO disk $(df -h / | tail -1 | awk '{print $2" total, "$4" free"}')"
+      - name: memory (4 GiB should be refused)
+        continue-on-error: true
+        run: |
+          # Write every page: untouched pages never count against the limit.
+          python3 -c "
+          b = bytearray(4 * 1024**3)
+          for i in range(0, len(b), 4096):
+              b[i] = 1
+          print('INFO memory-4g touched, limit NOT enforced')" || echo "INFO memory-4g refused"
+      - run: echo "RESULT limits-job-survives pass"
+
+  check-isolation:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: checks
+        shell: bash
+        # Inputs reach the script only through the environment, never pasted
+        # into it with ${{ }}, so they cannot inject commands.
+        env:
+          NODE_IP: ${{ inputs.node_ip }}
+        run: |
+          pass() { echo "RESULT $1 pass"; }
+          fail() { echo "RESULT $1 fail"; failed=1; }
+          check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+          reach() { timeout 3 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
+          if [ -z "$NODE_IP" ]; then
+            NODE_IP=$(curl -fsS -m 10 https://api.ipify.org) || { echo "cannot detect node_ip; pass it as input"; exit 2; }
+            echo "INFO node_ip from egress: $NODE_IP"
+          fi
+          [[ "$NODE_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "node_ip must be an IPv4 address"; exit 2; }
+          node=$NODE_IP
+          for t in 10.43.0.1:443 $node:6443 $node:10250 $node:9100 $node:22 169.254.169.254:80 10.43.0.10:53 172.17.0.1:22 10.42.0.1:22; do
+            check "blocked-$t" "! reach ${t%:*} ${t#*:}"
+          done
+          for t in 10.43.0.1.nip.io:443 $node.nip.io:10250 $node.nip.io:22 169.254.169.254.nip.io:80; do
+            check "blocked-$t" "! reach ${t%:*} ${t#*:}"
+          done
+          check "internet-reachable" "curl -fsS -m 10 -o /dev/null https://api.github.com/zen"
+          check "no-service-account-token" "[ ! -e /var/run/secrets/kubernetes.io/serviceaccount/token ]"
+          check "no-host-block-devices" "! ls /dev | grep -qE '^(sd|vd|nvme|xvd)[a-z]'"
+          check "no-proc-kcore" "! head -c1 /proc/kcore >/dev/null 2>&1"
+          if [ -e /var/run/runner-secret/token ]; then echo "INFO jitconfig readable by job steps (single-use, already spent)"; else pass "runner-token-not-visible"; fi
+          echo "INFO capabilities $(grep CapEff /proc/self/status | awk '{print $2}') uid $(id -u)"
+          exit ${failed:-0}
+
+  check-multiarch:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: docker run --rm --privileged tonistiigi/binfmt --install arm64
+      - run: |
+          [ "$(docker run --rm --platform linux/arm64 alpine uname -m)" = aarch64 ] \
+            && echo "RESULT multiarch-run pass" || { echo "RESULT multiarch-run fail"; exit 1; }
+
+  check-toolchains:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm init -y >/dev/null && npm install --no-audit --no-fund left-pad >/dev/null && node -e "require('left-pad')" && echo "RESULT setup-node pass"
+      - uses: actions/setup-python@v5
+        continue-on-error: true
+        id: py
+        with: {python-version: "3.13"}
+      - run: echo "INFO setup-python ${{ steps.py.outcome }}"
+      - uses: actions/setup-go@v5
+        with: {go-version: stable, cache: false}
+      - run: |
+          mkdir hello && cd hello && go mod init hello >/dev/null 2>&1
+          printf 'package main\nimport "fmt"\nfunc main() { fmt.Println("ok") }\n' > main.go
+          go build -o hello . && ./hello && echo "RESULT setup-go pass"
+
+  # -------------------------------------------------------------------------
+  # Job types of our own tenant (vshn/landingpager)
+  # -------------------------------------------------------------------------
+  vshn-python-uv:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          # landingpager: the Actions cache only on GitHub's runners.
+          enable-cache: ${{ runner.environment == 'github-hosted' }}
+      - run: uv run --python 3.13 --with pytest pytest -q app/ && echo "RESULT uv-pytest pass"
+
+  vshn-image-sbom-sign:
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/login-action@v4
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        id: build
+        with:
+          context: app
+          push: true
+          tags: ${{ env.IMAGE }}/app:vshn-${{ github.run_id }}
+      - run: echo "RESULT build-push pass"
+      - uses: anchore/sbom-action@v0
+        with: {image: "${{ env.IMAGE }}/app@${{ steps.build.outputs.digest }}", upload-artifact: false, output-file: sbom.spdx.json}
+      - run: test -s sbom.spdx.json && echo "RESULT sbom pass"
+      # Keyless signing: GitHub's OIDC token from inside our sandbox.
+      - uses: sigstore/cosign-installer@v4
+      - run: cosign sign --yes "$IMAGE/app@${{ steps.build.outputs.digest }}" && echo "RESULT cosign-keyless pass"
+
+  vshn-tool-cache:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      # landingpager downloads oc into the tool cache and caches it.
+      - uses: actions/cache@v4
+        id: tc
+        with: {path: "${{ runner.tool_cache }}/kubectl", key: kubectl-v1.34.2}
+      - if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.tool_cache }}/kubectl"
+          curl -fsSLo "${{ runner.tool_cache }}/kubectl/kubectl" https://dl.k8s.io/release/v1.34.2/bin/linux/amd64/kubectl
+          chmod +x "${{ runner.tool_cache }}/kubectl/kubectl"
+      - run: echo "${{ runner.tool_cache }}/kubectl" >> "$GITHUB_PATH"
+      - run: kubectl version --client && echo "RESULT tool-cache pass" && echo "INFO tool-cache hit ${{ steps.tc.outputs.cache-hit }}"
+
+  vshn-browser:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+      - run: |
+          "${{ steps.chrome.outputs.chrome-path }}" --headless --no-sandbox --disable-gpu --dump-dom https://example.com | grep -q '<title>Example Domain</title>' \
+            && echo "RESULT headless-chrome pass" || { echo "RESULT headless-chrome fail"; exit 1; }
+
+  # -------------------------------------------------------------------------
+  # Job types of an image-and-chart release workflow
+  # -------------------------------------------------------------------------
+  release-version:
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, fetch-tags: true}
+      - id: v
+        run: |
+          VERSION="0.0.0-$(git rev-list --count HEAD)-g$(git rev-parse --short HEAD)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "INFO version $VERSION" && echo "RESULT full-history-checkout pass"
+
+  release-build:
+    runs-on: ${{ inputs.runner }}
+    needs: release-version
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [one, two]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - uses: docker/metadata-action@v6.0.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}/${{ matrix.service }}
+          tags: type=raw,value=${{ needs.release-version.outputs.version }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: app
+          build-args: SERVICE=${{ matrix.service }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+      - run: |
+          docker buildx imagetools inspect "$IMAGE/${{ matrix.service }}:${{ needs.release-version.outputs.version }}" | grep -q linux/arm64 \
+            && echo "RESULT multiarch-build-push-${{ matrix.service }} pass" || { echo "RESULT multiarch-build-push-${{ matrix.service }} fail"; exit 1; }
+
+  release-helm:
+    runs-on: ${{ inputs.runner }}
+    needs: release-version
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v5
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.release-version.outputs.version }}
+        run: |
+          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sed -i "s/^version:.*/version: ${VERSION}/" chart/Chart.yaml
+          helm package chart --destination .pkg
+          helm push ".pkg/demo-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository }}/charts"
+          echo "RESULT helm-push-oci pass"
+
+  release-goreleaser:
+    runs-on: ${{ inputs.runner }}
+    needs: release-version
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: stable, cache-dependency-path: cli/go.mod}
+      # --snapshot: builds every target, publishes nothing.
+      - uses: goreleaser/goreleaser-action@v6
+        with: {version: "~> v2", args: release --snapshot --clean}
+      - run: ls dist/*.tar.gz && echo "RESULT goreleaser-snapshot pass"
