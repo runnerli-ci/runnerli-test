@@ -58,7 +58,7 @@ git push origin origin/main:refs/heads/untrusted
 | release-version | full-history checkout with tags |
 | release-build | matrix, QEMU and Buildx, linux/amd64 and linux/arm64 pushed to GHCR, `type=gha` cache |
 | release-helm | Helm chart pushed to GHCR as OCI |
-| egress-limits (egress.yml) | registries and GitHub reachable, every `blocked-*` check passes |
+| egress-limits (egress.yml) | registries and GitHub reachable, every `blocked-*` check passes; with `ubuntu-latest` every one fails (the control) |
 | egress-cache-*, egress-artifacts-* (egress.yml) | GitHub's cache and artifacts work on an untrusted ref |
 | release-goreleaser | setup-go and goreleaser `--snapshot` for four targets |
 

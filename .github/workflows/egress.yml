@@ -2,7 +2,8 @@
 # services (logs, artifacts, cache), and nothing else. Start it on the branch
 # `untrusted`, which follows main: main is a trusted ref with open egress.
 #   WORKFLOW=egress.yml ./run.sh runnerli untrusted
-# No GitHub-hosted baseline: GitHub's runners do not limit egress.
+# Control on GitHub's runners, which do not limit egress: the runner input
+# ubuntu-latest, where every blocked-* check has to fail.
 name: egress
 
 on:
@@ -31,15 +32,14 @@ jobs:
           fail() { echo "RESULT $1 fail"; failed=1; }
           allowed() { n="$1"; shift; if open "$@"; then pass "$n"; else fail "$n"; fi; }
           blocked() { n="$1"; shift; if open "$@"; then fail "$n"; else pass "$n"; fi; }
-          ip=$(getent ahostsv4 pypi.org | awk 'NR==1{print $1}')
-          [ -n "$ip" ] || { echo "cannot resolve pypi.org"; exit 2; }
           allowed allowed-registry https://pypi.org/
           allowed allowed-apt-http http://deb.debian.org/debian/
           allowed allowed-github-api https://api.github.com/zen
           blocked blocked-other-name https://www.python.org/
           blocked blocked-registry-http http://pypi.org/
-          blocked blocked-raw-address --resolve example.com:443:1.1.1.1 https://example.com/
-          blocked blocked-other-port "https://$ip:8443/"
+          blocked blocked-raw-address -k https://1.1.1.1/
+          # An allowed name whose CDN really answers there.
+          blocked blocked-other-port -k https://registry.npmjs.org:8443/
           exit ${failed:-0}
 
   # GitHub keeps caches, artifacts and logs in its own storage accounts; the
