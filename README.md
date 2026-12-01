@@ -23,11 +23,19 @@ same workflow syntax as on GitHub's runners.
 ```sh
 ./run.sh                 # on runner.li (label runnerli)
 ./run.sh ubuntu-latest   # the same suite on GitHub's runners, as a baseline
+WORKFLOW=egress.yml ./run.sh runnerli untrusted   # what an untrusted ref can reach
 ```
 
 `run.sh` starts the workflow, waits, and prints each job's conclusion and
 duration with its `RESULT` and `INFO` lines. From the UI: Actions, suite,
 "Run workflow".
+
+The egress workflow runs on the branch `untrusted`, because main is a trusted
+ref with open egress. Update the branch from main before a run:
+
+```sh
+git push origin origin/main:refs/heads/untrusted
+```
 
 ## What each job expects
 
@@ -50,6 +58,8 @@ duration with its `RESULT` and `INFO` lines. From the UI: Actions, suite,
 | release-version | full-history checkout with tags |
 | release-build | matrix, QEMU and Buildx, linux/amd64 and linux/arm64 pushed to GHCR, `type=gha` cache |
 | release-helm | Helm chart pushed to GHCR as OCI |
+| egress-limits (egress.yml) | registries and GitHub reachable, every `blocked-*` check passes; with `ubuntu-latest` every one fails (the control) |
+| egress-cache-*, egress-artifacts-* (egress.yml) | GitHub's cache and artifacts work on an untrusted ref |
 | release-goreleaser | setup-go and goreleaser `--snapshot` for four targets |
 
 `check-*` match the other forges' suites. `vshn-*` are the job types of our

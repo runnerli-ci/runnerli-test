@@ -1,0 +1,84 @@
+# What a job on an untrusted ref can reach: package registries and GitHub's own
+# services (logs, artifacts, cache), and nothing else. Start it on the branch
+# `untrusted`, which follows main: main is a trusted ref with open egress.
+#   WORKFLOW=egress.yml ./run.sh runnerli untrusted
+# Control on GitHub's runners, which do not limit egress: the runner input
+# ubuntu-latest, where every blocked-* check has to fail.
+name: egress
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label
+        default: runnerli
+
+permissions:
+  contents: read
+
+jobs:
+  egress-limits:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: checks
+        shell: bash
+        run: |
+          [ "$GITHUB_REF" != refs/heads/main ] || { echo "main is a trusted ref: dispatch on another branch"; exit 2; }
+          # Prints the HTTP status, 000 when nothing answered.
+          head() { curl -sS -o /dev/null -I -m 10 -w '%{http_code}' "$@" 2>/dev/null; }
+          open() { [ "$(head "$@")" != 000 ]; }
+          pass() { echo "RESULT $1 pass"; }
+          fail() { echo "RESULT $1 fail"; failed=1; }
+          allowed() { n="$1"; shift; if open "$@"; then pass "$n"; else fail "$n"; fi; }
+          blocked() { n="$1"; shift; if open "$@"; then fail "$n"; else pass "$n"; fi; }
+          allowed allowed-registry https://pypi.org/
+          allowed allowed-apt-http http://deb.debian.org/debian/
+          allowed allowed-github-api https://api.github.com/zen
+          blocked blocked-other-name https://www.python.org/
+          blocked blocked-registry-http http://pypi.org/
+          blocked blocked-raw-address -k https://1.1.1.1/
+          # An allowed name whose CDN really answers there.
+          blocked blocked-other-port -k https://registry.npmjs.org:8443/
+          exit ${failed:-0}
+
+  # GitHub keeps caches, artifacts and logs in its own storage accounts; the
+  # log of these jobs is the third check.
+  egress-cache-write:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+      - run: mkdir -p c && echo "${{ github.run_id }}" > c/stamp
+      - uses: actions/cache/save@v4
+        with: {path: c, key: "egress-${{ github.run_id }}-${{ github.run_attempt }}"}
+
+  egress-cache-read:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    needs: egress-cache-write
+    steps:
+      - uses: actions/cache/restore@v4
+        id: c
+        with: {path: c, key: "egress-${{ github.run_id }}-${{ github.run_attempt }}"}
+      - run: |
+          [ "${{ steps.c.outputs.cache-hit }}" = true ] && grep -qx "${{ github.run_id }}" c/stamp \
+            && echo "RESULT egress-cache pass" || { echo "RESULT egress-cache fail"; exit 1; }
+
+  egress-artifacts-write:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+      - run: echo "${{ github.run_id }}" > a.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: a, path: a.txt, retention-days: 1}
+
+  egress-artifacts-read:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    needs: egress-artifacts-write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: a, path: out}
+      - run: |
+          grep -qx "${{ github.run_id }}" out/a.txt \
+            && echo "RESULT egress-artifacts pass" || { echo "RESULT egress-artifacts fail"; exit 1; }

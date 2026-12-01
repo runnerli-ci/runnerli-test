@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Starts the suite and waits for it, then prints one line per job and every
+# Starts the suite (or another workflow: WORKFLOW=egress.yml) and waits for it, then prints one line per job and every
 # RESULT and INFO line. Usage: ./run.sh [runner-label] [ref]
 # Needs gh logged in with access to runnerli-ci/runnerli-test.
 # ./run.sh ubuntu-latest runs the same suite on GitHub's runners as a baseline.
 set -euo pipefail
 LABEL=${1:-runnerli}
 REF=${2:-main}
+WORKFLOW=${WORKFLOW:-suite.yml}
 R=runnerli-ci/runnerli-test
 
-before=$(gh run list -R "$R" -w suite.yml -L 1 --json databaseId -q '.[0].databaseId // 0')
-gh workflow run suite.yml -R "$R" --ref "$REF" -f runner="$LABEL"
+before=$(gh run list -R "$R" -w "$WORKFLOW" -L 1 --json databaseId -q '.[0].databaseId // 0')
+gh workflow run "$WORKFLOW" -R "$R" --ref "$REF" -f runner="$LABEL"
 while :; do
-  id=$(gh run list -R "$R" -w suite.yml -L 1 --json databaseId -q '.[0].databaseId // 0')
+  id=$(gh run list -R "$R" -w "$WORKFLOW" -L 1 --json databaseId -q '.[0].databaseId // 0')
   [ "$id" != "$before" ] && break
   sleep 3
 done
