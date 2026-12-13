@@ -1,0 +1,11 @@
+# Location tier labels (runnerli/runner issue 17): a job that names a region.
+# eu, europe, global, fr run; ch or de must stay queued (cancel it by hand).
+on:
+  workflow_dispatch:
+    inputs:
+      tier: {description: region label, default: eu}
+jobs:
+  tier:
+    runs-on: [runnerli, "${{ inputs.tier }}"]
+    steps:
+      - run: echo "tier-step ${{ inputs.tier }}"
