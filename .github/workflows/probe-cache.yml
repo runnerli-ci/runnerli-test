@@ -5,6 +5,8 @@
 name: probe-cache
 
 on:
+  pull_request:
+    paths: [".github/probe-cache-trigger"]
   workflow_dispatch:
     inputs:
       runner:
@@ -16,7 +18,7 @@ permissions:
 
 jobs:
   probe:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner || 'runnerli' }}
     timeout-minutes: 5
     steps:
       - uses: crazy-max/ghaction-github-runtime@v3
