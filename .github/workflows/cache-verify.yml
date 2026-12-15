@@ -1,0 +1,136 @@
+# runner.li issue 456: verify a self-hosted Actions cache server end to end,
+# inside one job: falcondev's server (S3 driver) on RustFS, actions/cache's
+# toolkit and BuildKit type=gha against it, token checks, a server outage,
+# token lifetime, and the runner binary patch. Test values only; the runtime
+# token is never printed.
+name: cache-verify
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CACHE_SERVER_IMAGE: ghcr.io/falcondev-oss/github-actions-cache-server:v10.0.3
+  RUSTFS_IMAGE: rustfs/rustfs:1.0.7
+  AWSCLI_IMAGE: amazon/aws-cli:2.44.0
+  GH_RUNNER_VERSION: 2.338.2
+
+jobs:
+  verify:
+    runs-on: runnerli-large
+    timeout-minutes: 45
+    steps:
+      - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: crazy-max/ghaction-github-runtime@v3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: start RustFS and the cache server
+        run: |
+          docker network create cv
+          docker run -d --name s3 --network cv -e RUSTFS_ACCESS_KEY=testkey -e RUSTFS_SECRET_KEY=testsecret123 "$RUSTFS_IMAGE" /data
+          for i in $(seq 30); do docker run --rm --network cv -e AWS_ACCESS_KEY_ID=testkey -e AWS_SECRET_ACCESS_KEY=testsecret123 -e AWS_DEFAULT_REGION=us-east-1 "$AWSCLI_IMAGE" --endpoint-url http://s3:9000 s3 mb s3://gh-actions-cache >/dev/null 2>&1 && break; sleep 2; done
+          docker run -d --name cache --network cv -p 3000:3000 \
+            -e API_BASE_URL=http://localhost:3000 -e STORAGE_DRIVER=s3 -e STORAGE_S3_BUCKET=gh-actions-cache \
+            -e AWS_ACCESS_KEY_ID=testkey -e AWS_SECRET_ACCESS_KEY=testsecret123 -e AWS_ENDPOINT_URL=http://s3:9000 \
+            -e AWS_REGION=us-east-1 -e AWS_ALLOW_HTTP=true "$CACHE_SERVER_IMAGE"
+          for i in $(seq 30); do curl -sf http://localhost:3000/health >/dev/null && break; sleep 1; done
+          curl -sf http://localhost:3000/health && echo " health ok"
+
+      - name: token check (real, tampered, none)
+        run: |
+          U=http://localhost:3000/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL
+          B='{"key":"probe","version":"probe","restore_keys":[]}'
+          bad="${ACTIONS_RUNTIME_TOKEN%?}x"
+          for name in real tampered none; do
+            case $name in real) H="Authorization: Bearer $ACTIONS_RUNTIME_TOKEN";; tampered) H="Authorization: Bearer $bad";; none) H="X-None: 1";; esac
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "$H" -H 'Content-Type: application/json' -d "$B" "$U")
+            echo "token $name -> HTTP $code"
+          done
+
+      - name: actions/cache toolkit, 1 GB, save and restore
+        env:
+          ACTIONS_RESULTS_URL: http://localhost:3000/
+          ACTIONS_CACHE_SERVICE_V2: "true"
+        run: |
+          mkdir -p /tmp/tk && cd /tmp/tk && npm init -y >/dev/null && npm i --silent @actions/cache@4 >/dev/null
+          head -c 1G /dev/urandom > big && sha256sum big > big.sha
+          cat > t.js <<'EOF'
+          const c = require('@actions/cache'); const fs = require('fs');
+          (async () => {
+            const key = 'verify-' + process.env.GITHUB_RUN_ID + '-' + (process.argv[2] || 'a');
+            let t = Date.now(); const id = await c.saveCache(['big'], key);
+            console.log('save id', id, 'seconds', (Date.now() - t) / 1000);
+            fs.rmSync('big');
+            t = Date.now(); const hit = await c.restoreCache(['big'], key);
+            console.log('restore hit', hit, 'seconds', (Date.now() - t) / 1000);
+          })().catch(e => { console.log('ERROR', e.message); process.exit(1); });
+          EOF
+          node t.js a && sha256sum -c big.sha
+
+      - name: what landed in the bucket
+        run: docker run --rm --network cv -e AWS_ACCESS_KEY_ID=testkey -e AWS_SECRET_ACCESS_KEY=testsecret123 -e AWS_DEFAULT_REGION=us-east-1 "$AWSCLI_IMAGE" --endpoint-url http://s3:9000 s3 ls --recursive --summarize s3://gh-actions-cache | tail -3
+
+      - uses: docker/setup-buildx-action@v3
+        with:
+          name: b1
+          driver-opts: network=host
+
+      - name: BuildKit type=gha, export then import in a fresh builder
+        run: |
+          mkdir -p /tmp/bk && cd /tmp/bk
+          printf 'FROM alpine:3.22\nRUN head -c 300000000 /dev/urandom > /blob\nRUN sleep 20 && echo slow > /slow\n' > Dockerfile
+          C="type=gha,url_v2=http://localhost:3000/,token=$ACTIONS_RUNTIME_TOKEN,scope=verify-$GITHUB_RUN_ID"
+          t=$(date +%s); docker buildx build --builder b1 --cache-to "$C,mode=max" --progress=plain . > b1.log 2>&1; echo "export exit $? seconds $(( $(date +%s) - t ))"
+          docker buildx rm b1
+          docker buildx create --name b2 --driver docker-container --driver-opt network=host >/dev/null
+          t=$(date +%s); docker buildx build --builder b2 --cache-from "$C" --progress=plain . > b2.log 2>&1; echo "import exit $? seconds $(( $(date +%s) - t ))"
+          echo "CACHED steps in import: $(grep -c ' CACHED' b2.log)"; grep -i -E 'error|importing cache' b2.log | head -5
+
+      - name: server down, BuildKit export and toolkit save
+        env:
+          ACTIONS_RESULTS_URL: http://localhost:3000/
+          ACTIONS_CACHE_SERVICE_V2: "true"
+        run: |
+          docker stop cache >/dev/null
+          cd /tmp/bk; echo "RUN echo $GITHUB_RUN_ID > /x" >> Dockerfile
+          C="type=gha,url_v2=http://localhost:3000/,token=$ACTIONS_RUNTIME_TOKEN,scope=down-$GITHUB_RUN_ID"
+          docker buildx build --builder b2 --cache-to "$C,mode=max" --progress=plain . > d1.log 2>&1; echo "export, server down: exit $?"
+          docker buildx build --builder b2 --cache-to "$C,mode=max,ignore-error=true" --progress=plain . > d2.log 2>&1; echo "export, server down, ignore-error=true: exit $?"
+          cd /tmp/tk && head -c 1M /dev/urandom > big && node t.js down; echo "toolkit save, server down: exit $?"
+          docker start cache >/dev/null; for i in $(seq 30); do curl -sf http://localhost:3000/health >/dev/null && break; sleep 1; done
+
+      - name: runner binary patch on the pinned runner version
+        run: |
+          mkdir -p /tmp/rp && cd /tmp/rp
+          curl -sfL "https://github.com/actions/runner/releases/download/v${GH_RUNNER_VERSION}/actions-runner-linux-x64-${GH_RUNNER_VERSION}.tar.gz" | tar xz
+          count() { python3 -c "import sys; d=open('bin/Runner.Worker.dll','rb').read(); print(d.count(sys.argv[1].encode('utf-16-le')))" "$1"; }
+          echo "before: ACTIONS_RESULTS_URL=$(count ACTIONS_RESULTS_URL) ACTIONS_RESULTS_ORL=$(count ACTIONS_RESULTS_ORL)"
+          sed -i 's/\x41\x00\x43\x00\x54\x00\x49\x00\x4F\x00\x4E\x00\x53\x00\x5F\x00\x52\x00\x45\x00\x53\x00\x55\x00\x4C\x00\x54\x00\x53\x00\x5F\x00\x55\x00\x52\x00\x4C\x00/\x41\x00\x43\x00\x54\x00\x49\x00\x4F\x00\x4E\x00\x53\x00\x5F\x00\x52\x00\x45\x00\x53\x00\x55\x00\x4C\x00\x54\x00\x53\x00\x5F\x00\x4F\x00\x52\x00\x4C\x00/g' bin/Runner.Worker.dll
+          echo "after:  ACTIONS_RESULTS_URL=$(count ACTIONS_RESULTS_URL) ACTIONS_RESULTS_ORL=$(count ACTIONS_RESULTS_ORL)"
+          ./bin/Runner.Listener --version && echo "listener starts after the patch"
+
+      - name: token lifetime, save after the token's exp
+        env:
+          ACTIONS_RESULTS_URL: http://localhost:3000/
+          ACTIONS_CACHE_SERVICE_V2: "true"
+        run: |
+          exp=$(python3 -c "import base64,json,os; p=os.environ['ACTIONS_RUNTIME_TOKEN'].split('.')[1]; print(json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['exp'])")
+          echo "token exp is $(( exp - JOB_START )) s after job start"
+          wait=$(( exp - $(date +%s) + 60 )); [ "$wait" -gt 0 ] && [ "$wait" -lt 1500 ] && sleep "$wait"
+          echo "now $(( $(date +%s) - exp )) s past exp"
+          echo "$ACTIONS_RUNTIME_TOKEN" | sha256sum | cut -c1-12 > /tmp/tok.before
+          cd /tmp/tk && head -c 10M /dev/urandom > big && node t.js late; echo "toolkit save with the step's token after exp: exit $?"
+      - uses: crazy-max/ghaction-github-runtime@v3
+      - name: does the runner hand out a new token after exp?
+        run: |
+          echo "$ACTIONS_RUNTIME_TOKEN" | sha256sum | cut -c1-12 > /tmp/tok.after
+          cmp -s /tmp/tok.before /tmp/tok.after && echo "same token as before" || echo "new token"
+          python3 -c "import base64,json,os,time; p=os.environ['ACTIONS_RUNTIME_TOKEN'].split('.')[1]; e=json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['exp']; print('exp in', e-int(time.time()), 's')"
+          cd /tmp/tk && ACTIONS_RESULTS_URL=http://localhost:3000/ ACTIONS_CACHE_SERVICE_V2=true node t.js late2; echo "toolkit save with the runner's current token: exit $?"
+      - name: server log summary
+        if: always()
+        run: docker logs cache 2>&1 | grep -v -i -E 'bearer|token=' | tail -40
