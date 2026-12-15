@@ -95,6 +95,7 @@ jobs:
           ACTIONS_RESULTS_URL: http://localhost:3000/
           ACTIONS_CACHE_SERVICE_V2: "true"
         run: |
+          set +e
           docker stop cache >/dev/null
           cd /tmp/bk; echo "RUN echo $GITHUB_RUN_ID > /x" >> Dockerfile
           C="type=gha,url_v2=http://localhost:3000/,token=$ACTIONS_RUNTIME_TOKEN,scope=down-$GITHUB_RUN_ID"
@@ -118,6 +119,7 @@ jobs:
           ACTIONS_RESULTS_URL: http://localhost:3000/
           ACTIONS_CACHE_SERVICE_V2: "true"
         run: |
+          set +e
           exp=$(python3 -c "import base64,json,os; p=os.environ['ACTIONS_RUNTIME_TOKEN'].split('.')[1]; print(json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['exp'])")
           echo "token exp is $(( exp - JOB_START )) s after job start"
           wait=$(( exp - $(date +%s) + 60 )); [ "$wait" -gt 0 ] && [ "$wait" -lt 1500 ] && sleep "$wait"
@@ -127,6 +129,7 @@ jobs:
       - uses: crazy-max/ghaction-github-runtime@v3
       - name: does the runner hand out a new token after exp?
         run: |
+          set +e
           echo "$ACTIONS_RUNTIME_TOKEN" | sha256sum | cut -c1-12 > /tmp/tok.after
           cmp -s /tmp/tok.before /tmp/tok.after && echo "same token as before" || echo "new token"
           python3 -c "import base64,json,os,time; p=os.environ['ACTIONS_RUNTIME_TOKEN'].split('.')[1]; e=json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['exp']; print('exp in', e-int(time.time()), 's')"
