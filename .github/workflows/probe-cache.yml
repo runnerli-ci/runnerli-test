@@ -1,0 +1,51 @@
+# Issue 456 spike: what a job on this runner gets for the Actions cache.
+# Prints variable names, URL hosts and the runtime token's claims, never
+# the token itself (crazy-max/ghaction-github-runtime exports it, GitHub
+# masks it; only the decoded payload's fields below are printed).
+name: probe-cache
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (runnerli for the pilot, ubuntu-latest as a baseline)
+        default: runnerli
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: crazy-max/ghaction-github-runtime@v3
+      - name: cache variables and token claims
+        shell: python3 {0}
+        run: |
+          import base64, json, os
+          from urllib.parse import urlparse
+          print("ACTIONS_* names:", sorted(k for k in os.environ if k.startswith("ACTIONS_")))
+          for k in ("ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL", "ACTIONS_RUNTIME_URL", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+              v = os.environ.get(k)
+              print(k, "->", (urlparse(v).scheme + "://" + urlparse(v).netloc + urlparse(v).path[:40]) if v else None)
+          print("ACTIONS_CACHE_SERVICE_V2:", os.environ.get("ACTIONS_CACHE_SERVICE_V2"))
+          tok = os.environ.get("ACTIONS_RUNTIME_TOKEN", "")
+          parts = tok.split(".")
+          if len(parts) == 3:
+              pad = lambda s: s + "=" * (-len(s) % 4)
+              head = json.loads(base64.urlsafe_b64decode(pad(parts[0])))
+              body = json.loads(base64.urlsafe_b64decode(pad(parts[1])))
+              print("header:", {k: head.get(k) for k in ("alg", "typ", "kid", "x5t")})
+              print("claim names:", sorted(body))
+              for k in ("iss", "aud", "ac", "scp", "orchid", "billing_owner_id", "runner_id", "runner_type", "exp", "nbf"):
+                  if k in body:
+                      print(f"{k}:", body[k])
+          else:
+              print("no JWT in ACTIONS_RUNTIME_TOKEN")
+      - name: runner process environment names (ours)
+        run: |
+          # Which ACTIONS_* the runner process itself had: an override there would not reach steps if the job message wins.
+          tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | cut -d= -f1 | grep -E '^(ACTIONS_|RUNNER_)' | sort | tr '\n' ' ' || true
+          echo
+          ls /home/runner/.env /opt/actions-runner/.env 2>/dev/null || true
