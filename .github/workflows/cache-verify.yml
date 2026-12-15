@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  CACHE_SERVER_IMAGE: ghcr.io/falcondev-oss/github-actions-cache-server:v10.0.3
+  CACHE_SERVER_IMAGE: ghcr.io/falcondev-oss/github-actions-cache-server:10.0.3
   RUSTFS_IMAGE: rustfs/rustfs:1.0.7
   AWSCLI_IMAGE: amazon/aws-cli:2.44.0
   GH_RUNNER_VERSION: 2.338.2
