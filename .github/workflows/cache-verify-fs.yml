@@ -1,0 +1,100 @@
+# runner.li issue 456, option 1: falcondev's server with its filesystem
+# driver (no S3, no key), as it would run beside the jobs on a sandbox node.
+# Checks token handling, actions/cache's toolkit, BuildKit type=gha, that
+# entries survive a server restart, and the size cap. Test values only; the
+# runtime token is never printed.
+name: cache-verify-fs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CACHE_SERVER_IMAGE: ghcr.io/falcondev-oss/github-actions-cache-server:10.0.3
+
+jobs:
+  verify:
+    runs-on: runnerli-large
+    timeout-minutes: 30
+    steps:
+      - uses: crazy-max/ghaction-github-runtime@v3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: start the cache server on a local volume, capped at 3 GB
+        run: |
+          docker volume create cachedata >/dev/null
+          docker run -d --name cache -p 3000:3000 -v cachedata:/data \
+            -e API_BASE_URL=http://localhost:3000 -e STORAGE_DRIVER=filesystem \
+            -e STORAGE_FILESYSTEM_PATH=/data/storage -e DB_SQLITE_PATH=/data/sqlite.db \
+            -e CACHE_MAX_SIZE_BYTES=3000000000 "$CACHE_SERVER_IMAGE"
+          for i in $(seq 30); do curl -sf http://localhost:3000/health >/dev/null && break; sleep 1; done
+          curl -sf http://localhost:3000/health && echo " health ok"
+          docker inspect cache --format 'image user: "{{.Config.User}}"'
+          docker exec cache env | cut -d= -f1 | grep -i -E 'key|secret|token|password' || echo "no secret-named env vars in the server"
+
+      - name: token check (real, tampered, none)
+        run: |
+          U=http://localhost:3000/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL
+          B='{"key":"probe","version":"probe","restore_keys":[]}'
+          bad="${ACTIONS_RUNTIME_TOKEN%?}x"
+          for name in real tampered none; do
+            case $name in real) H="Authorization: Bearer $ACTIONS_RUNTIME_TOKEN";; tampered) H="Authorization: Bearer $bad";; none) H="X-None: 1";; esac
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "$H" -H 'Content-Type: application/json' -d "$B" "$U")
+            echo "token $name -> HTTP $code"
+          done
+
+      - name: actions/cache toolkit, 1 GB, save and restore, then restore after a server restart
+        env:
+          ACTIONS_RESULTS_URL: http://localhost:3000/
+          ACTIONS_CACHE_SERVICE_V2: "true"
+        run: |
+          mkdir -p /tmp/tk && cd /tmp/tk && npm init -y >/dev/null && npm i --silent @actions/cache@4 >/dev/null
+          cat > t.js <<'JS'
+          const c = require('@actions/cache'); const fs = require('fs');
+          const [mode, name] = process.argv.slice(2);
+          const key = 'fs-' + process.env.GITHUB_RUN_ID + '-' + name;
+          (async () => {
+            const t = Date.now();
+            if (mode === 'save') { const id = await c.saveCache(['big'], key); console.log(name, 'save id', id, 'seconds', (Date.now() - t) / 1000); }
+            else { fs.rmSync('big', { force: true }); const hit = await c.restoreCache(['big'], key); console.log(name, 'restore hit', hit, 'seconds', (Date.now() - t) / 1000); }
+          })().catch(e => { console.log('ERROR', e.message); process.exit(1); });
+          JS
+          head -c 1G /dev/urandom > big && sha256sum big > big.sha
+          node t.js save a && node t.js restore a && sha256sum -c big.sha
+          docker restart cache >/dev/null; for i in $(seq 30); do curl -sf http://localhost:3000/health >/dev/null && break; sleep 1; done
+          node t.js restore a && sha256sum -c big.sha && echo "entry survived a server restart"
+          docker exec cache du -sh /data/storage
+
+      - uses: docker/setup-buildx-action@v3
+        with:
+          name: b1
+          driver-opts: network=host
+
+      - name: BuildKit type=gha, export then import in a fresh builder
+        run: |
+          mkdir -p /tmp/bk && cd /tmp/bk
+          printf 'FROM alpine:3.22\nRUN head -c 300000000 /dev/urandom > /blob\nRUN sleep 20 && echo slow > /slow\n' > Dockerfile
+          C="type=gha,url_v2=http://localhost:3000/,token=$ACTIONS_RUNTIME_TOKEN,scope=fs-$GITHUB_RUN_ID"
+          t=$(date +%s); docker buildx build --builder b1 --cache-to "$C,mode=max" --progress=plain . > b1.log 2>&1; echo "export exit $? seconds $(( $(date +%s) - t ))"
+          docker buildx rm b1
+          docker buildx create --name b2 --driver docker-container --driver-opt network=host >/dev/null
+          t=$(date +%s); docker buildx build --builder b2 --cache-from "$C" --progress=plain . > b2.log 2>&1; echo "import exit $? seconds $(( $(date +%s) - t ))"
+          echo "CACHED steps in import: $(grep -c ' CACHED' b2.log)"; grep -i -E 'error' b2.log | head -5
+
+      - name: size cap, three more 1 GB entries against a 3 GB cap
+        env:
+          ACTIONS_RESULTS_URL: http://localhost:3000/
+          ACTIONS_CACHE_SERVICE_V2: "true"
+        run: |
+          set +e
+          cd /tmp/tk
+          for n in b c d; do head -c 1G /dev/urandom > big && node t.js save $n; echo "storage after save $n: $(docker exec cache du -sh /data/storage | cut -f1)"; done
+          for n in a b c d; do node t.js restore $n; done
+
+      - name: server log summary
+        if: always()
+        run: docker logs cache 2>&1 | grep -v -i -E 'bearer|token=' | tail -40
