@@ -1,0 +1,13 @@
+# The job-started hook presets KANIKO_REGISTRY_MIRROR (runnerli/runner issue 480):
+# in a plain step and inside a job container.
+on: workflow_dispatch
+jobs:
+  host:
+    runs-on: runnerli
+    steps:
+      - run: test "$KANIKO_REGISTRY_MIRROR" = dockerhub.vshn.net && echo "RESULT host KANIKO_REGISTRY_MIRROR=$KANIKO_REGISTRY_MIRROR"
+  container:
+    runs-on: runnerli
+    container: alpine:3.22
+    steps:
+      - run: test "$KANIKO_REGISTRY_MIRROR" = dockerhub.vshn.net && echo "RESULT container KANIKO_REGISTRY_MIRROR=$KANIKO_REGISTRY_MIRROR"
