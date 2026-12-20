@@ -1,0 +1,25 @@
+# Issue 501: can a job's docker run bind-mount a directory under $HOME?
+# Only workflow_dispatch, like the other probes here.
+name: bindmount
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        default: runnerli
+
+permissions:
+  contents: read
+
+jobs:
+  bindmount:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Bind-mount a directory under HOME
+        run: |
+          mkdir -p ~/x && touch ~/x/f
+          echo "HOME=$HOME"
+          docker run --rm -v "$HOME/x:/x" alpine ls -la /x
+          if docker run --rm -v "$HOME/x:/x" alpine test -e /x/f; then echo "RESULT home bind mount: visible"; else echo "RESULT home bind mount: EMPTY"; fi
+          mkdir -p x && touch x/f
+          if docker run --rm -v "$PWD/x:/x" alpine test -e /x/f; then echo "RESULT workspace bind mount: visible"; else echo "RESULT workspace bind mount: EMPTY"; fi
