@@ -1,0 +1,34 @@
+# runner.li issue 456: does a job reach the node's build cache, and does a
+# second run on the same node restore what the first one saved?
+# Only workflow_dispatch, like the other probes here.
+name: cache-hit
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: cache key; reuse it for the second run
+        default: cache-hit-1
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: runnerli
+    timeout-minutes: 10
+    steps:
+      - name: where the job runs and which cache it uses
+        run: |
+          echo "INFO node egress IP: $(curl -fsS -m 5 https://api.ipify.org || echo unknown)"
+          echo "INFO ACTIONS_RESULTS_URL host: $(echo "${ACTIONS_RESULTS_URL:-}" | cut -d/ -f1-3)"
+      - id: c
+        uses: actions/cache@v4
+        with:
+          path: blob
+          key: ${{ inputs.key }}
+      - name: result
+        run: |
+          echo "RESULT cache-hit: ${{ steps.c.outputs.cache-hit }}"
+          [ -f blob ] || head -c 50M /dev/urandom > blob
+          sha256sum blob
