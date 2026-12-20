@@ -203,6 +203,58 @@ jobs:
           printf 'package main\nimport "fmt"\nfunc main() { fmt.Println("ok") }\n' > main.go
           go build -o hello . && ./hello && echo "RESULT setup-go pass"
 
+  # GitHub's OIDC token from inside our sandbox, the counterpart of GitLab's
+  # id_tokens case (runnerli/runner issue 473). Prints claims, never the token.
+  check-oidc:
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      id-token: write
+    steps:
+      - shell: bash
+        env:
+          OWNER_URL: ${{ github.server_url }}/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          claims() {
+            curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL$1" \
+              | python3 -c 'import base64,json,sys; p=json.load(sys.stdin)["value"].split(".")[1]; print(base64.urlsafe_b64decode(p+"="*(-len(p)%4)).decode())'
+          }
+          c=$(claims "&audience=runnerli-suite")
+          d=$(claims "")
+          echo "INFO oidc iss $(jq -r .iss <<<"$c") sub $(jq -r .sub <<<"$c")"
+          [ "$(jq -r .aud <<<"$c")" = runnerli-suite ] \
+            && [ "$(jq -r .repository <<<"$c")" = "$GITHUB_REPOSITORY" ] \
+            && [ "$(jq -r .iss <<<"$c")" = https://token.actions.githubusercontent.com ] \
+            && [ "$(jq -r .aud <<<"$d")" = "$OWNER_URL" ] \
+            && echo "RESULT oidc-claims pass" || { echo "RESULT oidc-claims fail: aud $(jq -r .aud <<<"$c"), default aud $(jq -r .aud <<<"$d"), repository $(jq -r .repository <<<"$c")"; exit 1; }
+
+  # A matrix with exclude, include and fail-fast: false, the counterpart of
+  # GitLab's parallel:matrix case (runnerli/runner issue 473). Every leg checks
+  # its own values; a leg without a runner would keep the run from finishing.
+  check-matrix:
+    name: check-matrix ${{ matrix.os }}-${{ matrix.n }}
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [a, b]
+        n: [1, 2]
+        exclude:
+          - {os: b, n: 2}
+        include:
+          - {os: a, n: 1, extra: added}
+          - {os: c, n: 3}
+    steps:
+      - shell: bash
+        env:
+          LEG: ${{ matrix.os }}-${{ matrix.n }}
+          EXTRA: ${{ matrix.extra }}
+        run: |
+          case "$LEG:$EXTRA" in
+            a-1:added|a-2:|b-1:|c-3:) echo "RESULT matrix-$LEG pass" ;;
+            *) echo "RESULT matrix-$LEG fail: unexpected leg or extra '$EXTRA'"; exit 1 ;;
+          esac
+
   # -------------------------------------------------------------------------
   # Job types of our own tenant (vshn/landingpager)
   # -------------------------------------------------------------------------
