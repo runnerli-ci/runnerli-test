@@ -1,0 +1,38 @@
+# runner.li: one disk total per job (runner PR 504). A 1x job may write up
+# to 50 GiB in all; this writes GIB split across the workspace, the home
+# directory and a Docker volume, then waits so the kubelet can evict.
+# Also checks the home directory's owner (PR 503). Only workflow_dispatch.
+name: disk-total
+
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: GiB to write in all
+        default: "45"
+
+permissions:
+  contents: read
+
+jobs:
+  disk:
+    runs-on: runnerli
+    timeout-minutes: 30
+    steps:
+      - name: home owner and node
+        run: |
+          echo "INFO node egress IP: $(curl -fsS -m 5 https://api.ipify.org || echo unknown)"
+          echo "RESULT home owner: $(stat -c '%U:%G' "$HOME") ($(id -un))"
+      - name: write ${{ inputs.gib }} GiB
+        run: |
+          part=$(( ${{ inputs.gib }} * 1024 / 3 ))
+          dd if=/dev/zero of="$GITHUB_WORKSPACE/fill" bs=4M count=$(( part / 4 )) status=none
+          echo "INFO workspace written: $(du -sh "$GITHUB_WORKSPACE/fill" | cut -f1)"
+          dd if=/dev/zero of="$HOME/fill" bs=4M count=$(( part / 4 )) status=none
+          echo "INFO home written: $(du -sh "$HOME/fill" | cut -f1)"
+          docker run --rm -v fill:/d alpine dd if=/dev/zero of=/d/fill bs=4M count=$(( part / 4 ))
+          echo "INFO docker volume written"
+      - name: wait for the kubelet
+        run: |
+          sleep 180
+          echo "RESULT survived ${{ inputs.gib }} GiB"
