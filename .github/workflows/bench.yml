@@ -15,6 +15,9 @@ on:
       rep:
         description: repetition number, for the artifact names
         default: "1"
+      tier:
+        description: location tier label beside the runner's (ch for nine, fr for France), empty for none
+        default: ""
 
 permissions:
   contents: read
@@ -28,7 +31,7 @@ env:
 
 jobs:
   bench:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.tier != '' && fromJSON(format('["{0}","{1}"]', inputs.runner, inputs.tier)) || inputs.runner }}
     timeout-minutes: 45
     env:
       CACHE_KEY: bench-${{ github.run_id }}-${{ github.run_attempt }}
@@ -100,7 +103,7 @@ jobs:
   docker-cold:
     needs: bench
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.tier != '' && fromJSON(format('["{0}","{1}"]', inputs.runner, inputs.tier)) || inputs.runner }}
     timeout-minutes: 45
     env:
       DOCKER_SCOPE: docker-${{ github.run_id }}-${{ github.run_attempt }}
@@ -142,7 +145,7 @@ jobs:
   docker-cached:
     needs: docker-cold
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.tier != '' && fromJSON(format('["{0}","{1}"]', inputs.runner, inputs.tier)) || inputs.runner }}
     timeout-minutes: 45
     env:
       DOCKER_SCOPE: docker-${{ github.run_id }}-${{ github.run_attempt }}
