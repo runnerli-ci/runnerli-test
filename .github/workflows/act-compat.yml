@@ -7,7 +7,9 @@
 # Adapted everywhere: the trigger (workflow_dispatch only, so a push or a
 # fork's pull request takes no slot), runs-on (the dispatched label; act's
 # `ubuntu-latest` would run on GitHub's own runners), actions/checkout@v2 to
-# the pinned v4 of the other suites, local actions under ./act/. Any other
+# the pinned v4 of the other suites, local actions under ./act/, and
+# `::set-output` written to GITHUB_OUTPUT instead (Forgejo's runner v13.2.1
+# ignores the command; GitHub still takes it with a warning). Any other
 # change is noted at its job.
 #
 # Copies: .forgejo/workflows/act-compat.yml in runner-test/demo (Forgejo test
@@ -72,14 +74,14 @@ jobs:
     steps:
     - id: set_1
       run: |
-        echo "::set-output name=var_1::$(echo var1)"
-        echo "::set-output name=var_2::$(echo var2)"
+        echo "var_1=$(echo var1)" >> "$GITHUB_OUTPUT"
+        echo "var_2=$(echo var2)" >> "$GITHUB_OUTPUT"
     - id: set_2
       run: |
-        echo "::set-output name=var_3::$(echo var3)"
+        echo "var_3=$(echo var3)" >> "$GITHUB_OUTPUT"
     - id: set_3
       run: |
-        echo "::set-output name=var_4::$(echo var4)"
+        echo "var_4=$(echo var4)" >> "$GITHUB_OUTPUT"
     outputs:
       variable_1: ${{ steps.set_1.outputs.var_1 }}
       variable_2: ${{ steps.set_1.outputs.var_2 }}
@@ -292,7 +294,7 @@ jobs:
       env:
         MATRIX: ${{toJSON(matrix)}}
     - run: |
-        echo "::set-output name=result::success"
+        echo "result=success" >> "$GITHUB_OUTPUT"
       id: result
     outputs:
       result: ${{ steps.result.outputs.result }}
@@ -326,7 +328,7 @@ jobs:
       env:
         MATRIX: ${{toJSON(matrix)}}
     - run: |
-        echo "::set-output name=result::success"
+        echo "result=success" >> "$GITHUB_OUTPUT"
       id: result
     outputs:
       result: ${{ steps.result.outputs.result }}
@@ -345,7 +347,7 @@ jobs:
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
     - run: |
-        echo '::set-output name=matrix::{"package": ["a", "b"]}'
+        echo 'matrix={"package": ["a", "b"]}' >> "$GITHUB_OUTPUT"
       id: r1
     outputs:
       matrix: ${{steps.r1.outputs.matrix}}
@@ -367,8 +369,11 @@ jobs:
   # services: a service with health options and a published port, and the
   # job.services context. Adapted: the case only echoed; it now also checks
   # the published port answers on localhost, as GitHub documents for jobs
-  # outside a container.
+  # outside a container. GitHub only for now: Forgejo's runner starts no
+  # service for a job without `container:` (runner-test/demo run 208;
+  # runnerli/runner issue 562). Remove the `if` with the fix.
   services:
+    if: github.server_url == 'https://github.com'
     runs-on: ${{ inputs.runner || 'runnerli' }}
     services:
       postgres:
@@ -587,8 +592,12 @@ jobs:
   # local-action-dockerfile: Docker actions built from a Dockerfile in the
   # job, with inputs, args, env, outputs and GITHUB_ENV. Adapted: without
   # its last step, a directory with only a Dockerfile, which act accepts and
-  # GitHub does not (an action needs action.yml).
+  # GitHub does not (an action needs action.yml). GitHub only for now: on
+  # Forgejo's runner a Docker action cannot write GITHUB_OUTPUT or GITHUB_ENV
+  # (runner-test/demo run 209; runnerli/runner issue 563). Remove the `if`
+  # with the fix.
   local-action-dockerfile:
+    if: github.server_url == 'https://github.com'
     runs-on: ${{ inputs.runner || 'runnerli' }}
     defaults:
       run:
