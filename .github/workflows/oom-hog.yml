@@ -28,9 +28,9 @@ jobs:
       - name: docker run hog ${{ inputs.gib }} GiB
         continue-on-error: true
         run: |
-          timeout ${{ inputs.seconds }} docker run --rm alpine sh -c 'head -c ${{ inputs.gib }}G /dev/zero | tail' ; echo "RESULT docker run exit $?"
+          rc=0; timeout ${{ inputs.seconds }} docker run --rm alpine sh -c 'head -c $(( ${{ inputs.gib }} * 1073741824 )) /dev/zero | tail' || rc=$?; echo "RESULT docker run exit $rc"
       - name: after
         run: |
           echo "RESULT runner alive after the hog"
           free -m
-          cat /sys/fs/cgroup/memory.pressure 2>/dev/null || true
+          cat /sys/fs/cgroup/memory.pressure 2>/dev/null || true; docker run --rm --privileged alpine dmesg | grep -iE "oom|killed" | tail -10 || true
