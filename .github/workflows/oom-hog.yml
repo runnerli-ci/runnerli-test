@@ -1,0 +1,36 @@
+# runner.li: how the OOM guard (runner PR 524, issue 534) behaves when the memory
+# hog runs inside `docker run` instead of in the step itself. Only workflow_dispatch.
+name: oom-hog
+
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: GiB the container tries to hold
+        default: "6"
+      seconds:
+        description: how long the step may run
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  hog:
+    runs-on: runnerli
+    timeout-minutes: 20
+    steps:
+      - name: node
+        run: |
+          echo "INFO node egress IP: $(curl -fsS -m 5 https://api.ipify.org || echo unknown)"
+          cat /sys/fs/cgroup/memory.pressure 2>/dev/null || echo "no memory.pressure"
+          free -m
+      - name: docker run hog ${{ inputs.gib }} GiB
+        continue-on-error: true
+        run: |
+          timeout ${{ inputs.seconds }} docker run --rm alpine sh -c 'head -c ${{ inputs.gib }}G /dev/zero | tail' ; echo "RESULT docker run exit $?"
+      - name: after
+        run: |
+          echo "RESULT runner alive after the hog"
+          free -m
+          cat /sys/fs/cgroup/memory.pressure 2>/dev/null || true
