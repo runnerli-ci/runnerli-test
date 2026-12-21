@@ -1,0 +1,4 @@
+{
+  "//": "Copied from nektos/act pkg/runner/testdata/actions/node20/dist/package.json at 9ae6f100 (MIT, see LICENSE in the act directory)",
+  "type": "module"
+}

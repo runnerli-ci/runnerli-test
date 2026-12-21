@@ -1,0 +1,5 @@
+# Copied from nektos/act pkg/runner/testdata/actions/action1/action.yml at 9ae6f100 (MIT, see LICENSE in the act directory)
+name: 'action1'
+runs:
+  using: 'docker'
+  image: 'Dockerfile'

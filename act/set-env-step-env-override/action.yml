@@ -1,0 +1,13 @@
+# Copied from nektos/act pkg/runner/testdata/set-env-step-env-override/push.yml at 9ae6f100 (MIT, see LICENSE in the act directory).
+# Adapted: the case writes this composite into the workspace at run time; here
+# it is a file, with the name and description GitHub's metadata asks for.
+name: set-env-step-env-override
+description: step env reaches the composite, GITHUB_ENV comes back out
+runs:
+  using: composite
+  steps:
+  - run: exit 1
+    shell: bash
+    if: env.MY_ENV != 'val'
+  - run: echo "MY_ENV=returnedenv" > $GITHUB_ENV
+    shell: bash

@@ -1,0 +1,622 @@
+# Compatibility cases from nektos/act's runner tests (pkg/runner/testdata at
+# commit 9ae6f100, MIT; the notice is in act/LICENSE). Forgejo's runner is
+# built on act, so the same cases cover Forgejo Actions and GitHub Actions.
+# Each job is one act case (or one job of it) and is named after it; a case
+# fails its job on a wrong result, so the run's conclusion is the result.
+#
+# Adapted everywhere: the trigger (workflow_dispatch only, so a push or a
+# fork's pull request takes no slot), runs-on (the dispatched label; act's
+# `ubuntu-latest` would run on GitHub's own runners), actions/checkout@v2 to
+# the pinned v4 of the other suites, local actions under ./act/. Any other
+# change is noted at its job.
+#
+# Copies: .forgejo/workflows/act-compat.yml in runner-test/demo (Forgejo test
+# instance) and .github/workflows/act-compat.yml in runnerli-ci/runnerli-test,
+# each with test/ci-suite/act/ as act/. tools/release/release.py runs it
+# before every release (forgejo-act, github-act).
+on:
+  workflow_dispatch:
+    inputs:
+      runner: {description: runner label, default: runnerli}
+
+env:
+  # basic
+  TEST: value
+  # shells/python
+  MY_SHELL: python
+
+jobs:
+  # basic: workspace and env, `docker://` steps with inputs, args and
+  # entrypoint, a Dockerfile action, needs.
+  basic-check:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - run: '[[ "$(pwd)" == "${GITHUB_WORKSPACE}" ]]'
+      - run: echo ${{ env.TEST }} | grep value
+      - run: env
+      # Adapted: the case passed `echo ${INPUT_SOMEKEY} | grep somevalue` as
+      # arguments without a shell, so it checked nothing; now a shell checks
+      # the input arrived.
+      - uses: docker://node:24-bookworm-slim
+        with:
+          somekey: ${{ env.TEST }}
+          entrypoint: /bin/sh
+          args: -c "env | grep -qx INPUT_SOMEKEY=value"
+      - run: ls
+      - run: echo 'hello world'
+      - run: echo ${GITHUB_SHA} >> $(dirname "${GITHUB_WORKSPACE}")/sha.txt
+      - run: cat $(dirname "${GITHUB_WORKSPACE}")/sha.txt | grep ${GITHUB_SHA}
+  basic-build:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    needs: [basic-check]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./act/actions/action1
+        with:
+          args: echo 'build'
+  basic-test:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    needs: [basic-build]
+    steps:
+      - uses: docker://node:24-bookworm-slim
+        with:
+          args: env
+      - uses: docker://node:24-bookworm-slim
+        with:
+          entrypoint: /bin/echo
+          args: ${{github.event_name}}
+
+  # outputs: step outputs become job outputs, read through needs.
+  outputs-set:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - id: set_1
+      run: |
+        echo "::set-output name=var_1::$(echo var1)"
+        echo "::set-output name=var_2::$(echo var2)"
+    - id: set_2
+      run: |
+        echo "::set-output name=var_3::$(echo var3)"
+    - id: set_3
+      run: |
+        echo "::set-output name=var_4::$(echo var4)"
+    outputs:
+      variable_1: ${{ steps.set_1.outputs.var_1 }}
+      variable_2: ${{ steps.set_1.outputs.var_2 }}
+      variable_3: ${{ steps.set_2.outputs.var_3 }}
+      variable_4: ${{ steps.set_3.outputs.var_4 }}
+  outputs-read:
+    needs: outputs-set
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - name: Check set_1 var1
+        run: |
+          echo "${{ needs.outputs-set.outputs.variable_1 }}"
+          echo "${{ needs.outputs-set.outputs.variable_1 }}" | grep 'var1' || exit 1
+      - name: Check set_1 var2
+        run: |
+          echo "${{ needs.outputs-set.outputs.variable_2 }}"
+          echo "${{ needs.outputs-set.outputs.variable_2 }}" | grep 'var2' || exit 1
+      - name: Check set_2 var3
+        run: |
+          echo "${{ needs.outputs-set.outputs.variable_3 }}"
+          echo "${{ needs.outputs-set.outputs.variable_3 }}" | grep 'var3' || exit 1
+      - name: Check set_3 var4
+        run: |
+          echo "${{ needs.outputs-set.outputs.variable_4 }}"
+          echo "${{ needs.outputs-set.outputs.variable_4 }}" | grep 'var4' || exit 1
+
+  # environment-files: GITHUB_PATH, GITHUB_ENV (multiline, delimiters) and
+  # GITHUB_OUTPUT.
+  environment-files:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - name: "Append to $GITHUB_PATH"
+        run: |
+          echo "$HOME/someFolder" >> $GITHUB_PATH
+      - name: "Append some more to $GITHUB_PATH"
+        run: |
+          echo "$HOME/someOtherFolder" >> $GITHUB_PATH
+      - name: "Check PATH"
+        run: |
+          echo "${PATH}"
+          if [[ ! "${PATH}" =~ .*"$HOME/"someOtherFolder.*"$HOME/"someFolder.* ]]; then
+            echo "${PATH} doesn't match .*someOtherFolder.*someFolder.*"
+            exit 1
+          fi
+      - name: "Prepend"
+        run: |
+          if ls | grep -q 'called ls' ; then
+            echo 'ls was overridden already?'
+            exit 2
+          fi
+          path_add=$(mktemp -d)
+          cat > $path_add/ls <<LS
+          #!/bin/sh
+          echo 'called ls'
+          LS
+          chmod +x $path_add/ls
+          echo $path_add >> $GITHUB_PATH
+      - name: "Verify prepend"
+        run: |
+          if ! ls | grep -q 'called ls' ; then
+            echo 'ls was not overridden'
+            exit 2
+          fi
+      - name: "Write single line env to $GITHUB_ENV"
+        run: |
+          echo "KEY=value" >> $GITHUB_ENV
+      - name: "Check single line env"
+        run: |
+          if [[ "${KEY}" != "value" ]]; then
+            echo "${KEY} doesn't == 'value'"
+            exit 1
+          fi
+      - name: "Write single line env with more than one 'equals' signs to $GITHUB_ENV"
+        run: |
+          echo "KEY=value=anothervalue" >> $GITHUB_ENV
+      - name: "Check single line env"
+        run: |
+          if [[ "${KEY}" != "value=anothervalue" ]]; then
+            echo "${KEY} doesn't == 'value=anothervalue'"
+            exit 1
+          fi
+      - name: "Write multiline env to $GITHUB_ENV"
+        run: |
+          echo 'KEY2<<EOF' >> $GITHUB_ENV
+          echo value2 >> $GITHUB_ENV
+          echo 'EOF' >> $GITHUB_ENV
+      - name: "Check multiline line env"
+        run: |
+          if [[ "${KEY2}" != "value2" ]]; then
+            echo "${KEY2} doesn't == 'value'"
+            exit 1
+          fi
+      - name: "Write multiline env with UUID to $GITHUB_ENV"
+        run: |
+          echo 'KEY3<<ghadelimiter_b8273c6d-d535-419a-a010-b0aaac240e36' >> $GITHUB_ENV
+          echo value3 >> $GITHUB_ENV
+          echo 'ghadelimiter_b8273c6d-d535-419a-a010-b0aaac240e36' >> $GITHUB_ENV
+      - name: "Check multiline env with UUID to $GITHUB_ENV"
+        run: |
+          if [[ "${KEY3}" != "value3" ]]; then
+            echo "${KEY3} doesn't == 'value3'"
+            exit 1
+          fi
+      - name: "Write single line output to $GITHUB_OUTPUT"
+        id: write-single-output
+        run: |
+          echo "KEY=value" >> $GITHUB_OUTPUT
+      - name: "Check single line output"
+        run: |
+          if [[ "${{ steps.write-single-output.outputs.KEY }}" != "value" ]]; then
+            echo "${{ steps.write-single-output.outputs.KEY }} doesn't == 'value'"
+            exit 1
+          fi
+      - name: "Write multiline output to $GITHUB_OUTPUT"
+        id: write-multi-output
+        run: |
+          echo 'KEY2<<EOF' >> $GITHUB_OUTPUT
+          echo value2 >> $GITHUB_OUTPUT
+          echo 'EOF' >> $GITHUB_OUTPUT
+      - name: "Check multiline output"
+        run: |
+          if [[ "${{ steps.write-multi-output.outputs.KEY2 }}" != "value2" ]]; then
+            echo "${{ steps.write-multi-output.outputs.KEY2 }} doesn't == 'value2'"
+            exit 1
+          fi
+
+  # set-env-step-env-override: a step's env reaches a composite action and
+  # its GITHUB_ENV comes back. Adapted: the composite is a file
+  # (act/set-env-step-env-override), not written at run time.
+  set-env-step-env-override:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    env:
+      MY_ENV: test
+    steps:
+    - run: exit 1
+      if: env.MY_ENV != 'test'
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/set-env-step-env-override
+      env:
+        MY_ENV: val
+    - run: exit 1
+      if: env.MY_ENV != 'returnedenv'
+
+  # steps-context: outcome and conclusion of a step with continue-on-error.
+  steps-context-outcome:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - id: first
+        run: exit 0
+      - id: second
+        continue-on-error: true
+        run: exit 1
+      - run: echo '${{ steps.first.outcome }}' | grep 'success'
+      - run: echo '${{ steps.second.outcome }}' | grep 'failure'
+  steps-context-conclusion:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - id: first
+        run: exit 0
+      - id: second
+        continue-on-error: true
+        run: exit 1
+      - run: echo '${{ steps.first.conclusion }}' | grep 'success'
+      - run: echo '${{ steps.second.conclusion }}' | grep 'success'
+
+  # job-needs-context-contains-result: `needs.<job>.result` in a job's `if`;
+  # the asserting job runs, and fails, only when it is wrong.
+  job-needs-result-test:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 0
+  job-needs-result-assert:
+    needs: job-needs-result-test
+    if: |
+      ( always() && !cancelled() ) && (
+      ( needs.job-needs-result-test.result != 'success' || !success() ) )
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 1
+
+  # evalmatrix: a matrix from fromJson, include-only matrices, include that
+  # adds keys, and outputs of a matrix job.
+  evalmatrix:
+    strategy:
+      matrix: |-
+        ${{fromJson('
+          {
+            "A": [ "A", "B" ]
+          }
+        ')}}
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key A exists
+      run: |
+        echo $MATRIX
+        exit ${{matrix.A && '0' || '1'}}
+      env:
+        MATRIX: ${{toJSON(matrix)}}
+  evalmatrix-include-0:
+    strategy:
+      matrix:
+        include:
+        - def: val
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key A exists
+      run: |
+        echo $MATRIX
+        exit ${{matrix.def == 'val' && '0' || '1'}}
+      env:
+        MATRIX: ${{toJSON(matrix)}}
+    - run: |
+        echo "::set-output name=result::success"
+      id: result
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+  evalmatrix-include-1:
+    needs: evalmatrix-include-0
+    if: always()
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key A exists
+      run: |
+        echo $MATRIX
+        exit ${{needs.evalmatrix-include-0.outputs.result == 'success' && '0' || '1'}}
+  evalmatrix-properties-0:
+    strategy:
+      matrix:
+        x:
+        - 0
+        y:
+        - 0
+        z:
+        - 0
+        include:
+        - def: val
+          z: 0
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key A exists
+      run: |
+        echo $MATRIX
+        exit ${{matrix.def == 'val' && matrix.x == 0 && matrix.y == 0 && matrix.z == 0 && '0' || '1'}}
+      env:
+        MATRIX: ${{toJSON(matrix)}}
+    - run: |
+        echo "::set-output name=result::success"
+      id: result
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+  evalmatrix-properties-1:
+    needs: evalmatrix-properties-0
+    if: always()
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key A exists
+      run: |
+        echo $MATRIX
+        exit ${{needs.evalmatrix-properties-0.outputs.result == 'success' && '0' || '1'}}
+
+  # evalmatrixneeds: a matrix built from an earlier job's output.
+  evalmatrixneeds-prepare:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: |
+        echo '::set-output name=matrix::{"package": ["a", "b"]}'
+      id: r1
+    outputs:
+      matrix: ${{steps.r1.outputs.matrix}}
+  evalmatrixneeds:
+    needs:
+    - evalmatrixneeds-prepare
+    strategy:
+      matrix: |-
+        ${{fromJson(needs.evalmatrixneeds-prepare.outputs.matrix)}}
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - name: Check if the matrix key package exists
+      run: |
+        echo $MATRIX
+        exit ${{matrix.package && '0' || '1'}}
+      env:
+        MATRIX: ${{toJSON(matrix)}}
+
+  # services: a service with health options and a published port, and the
+  # job.services context. Adapted: the case only echoed; it now also checks
+  # the published port answers on localhost, as GitHub documents for jobs
+  # outside a container.
+  services:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    services:
+      postgres:
+        image: postgres:12
+        env:
+          POSTGRES_USER: runner
+          POSTGRES_PASSWORD: mysecretdbpass
+          POSTGRES_DB: mydb
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Echo the Postgres service ID / Network / Ports
+        run: |
+          echo "id: ${{ job.services.postgres.id }}"
+          echo "network: ${{ job.services.postgres.network }}"
+          echo "ports: ${{ job.services.postgres.ports }}"
+      - name: published port answers on localhost
+        run: timeout 60 bash -c 'until echo > /dev/tcp/127.0.0.1/5432; do sleep 2; done'
+
+  # mysql-service-container-with-health-check: a container job reaching a
+  # service with a health check by its name.
+  mysql-service-container-with-health-check:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container: mysql:8
+    services:
+      maindb:
+        image: mysql:8
+        env:
+          MYSQL_DATABASE: dbname
+          MYSQL_USER: dbuser
+          MYSQL_PASSWORD: dbpass
+          MYSQL_RANDOM_ROOT_PASSWORD: yes
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+    steps:
+    - run: mysql -u dbuser -D dbname -pdbpass -h maindb -e "create table T(id INT NOT NULL AUTO_INCREMENT, val VARCHAR(255), PRIMARY KEY (id))"
+    - run: mysql -u dbuser -D dbname -pdbpass -h maindb -e "insert into T(val) values ('test'),('h')"
+    - run: mysql -u dbuser -D dbname -pdbpass -h maindb -e "select * from T"
+
+  # job-container: container env and step env in a container job.
+  job-container:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container:
+      image: node:24-bookworm-slim
+      env:
+        TEST_ENV: test-value
+    steps:
+      - run: echo ${TEST_ENV} | grep test-value
+  job-container-step-env:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container: node:24-bookworm-slim
+    steps:
+      - run: echo ${TEST_ENV} | grep test-value
+        env:
+          TEST_ENV: test-value
+
+  # container-hostname: container options --hostname and --user, and the
+  # defaults without them.
+  container-hostname:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: node:24-bookworm-slim
+      options: "--hostname my.host.local --user 100:101"
+    steps:
+      - run: |
+          echo "UID: $(id -u)"
+          echo "GID: $(id -g)"
+          echo "HOST: $(uname -n)"
+          [[ "$(id -u)" == "100" ]] && [[ "$(id -g)" == "101" ]] && [[ "$(uname -n)" == "my.host.local" ]]
+  container-hostname-default:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: node:24-bookworm-slim
+    steps:
+      - run: |
+          echo "UID: $(id -u)"
+          echo "GID: $(id -g)"
+          echo "HOST: $(uname -n)"
+          [[ "$(id -u)" == "0" ]] && [[ "$(id -g)" == "0" ]] && [[ $(uname -n) ]] && [[ "$(uname -n)" != "my.host.local" ]]
+
+  # defaults-run: defaults.run shell and working-directory, overridden per
+  # step. Adapted: the case read the step's shell from $SHELL, which is the
+  # login shell (bash on GitHub's runners); $BASH is set only in bash.
+  defaults-run:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: /tmp
+    steps:
+    - run: |
+        [ -n "$BASH" ] || exit 1
+        [ $(pwd) = /tmp ] || exit 2
+  defaults-run-override-in-step:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - run: '[ -z "${BASH:-}" ] || exit 1'
+      shell: sh
+
+  # shells/defaults and shells/python: bash on the host, sh in a container,
+  # python as a shell (from the job's defaults too).
+  shells-defaults:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - run: |
+          if [[ -n "$BASH" ]]; then
+            echo "I'm $BASH!"
+          else
+            exit 1
+          fi
+  shells-defaults-container:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container: alpine:latest
+    steps:
+      - run: |
+          if [ -z ${BASH+x} ]; then
+            echo "I'm sh!"
+          else
+            exit 1
+          fi
+  shells-python:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - shell: python
+        run: |
+          import platform
+          print(platform.python_version())
+  shells-python-container:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container: python:3.13-slim-bookworm
+    steps:
+      - shell: python
+        run: |
+          import platform
+          print(platform.python_version())
+  shells-python-job-default:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: ${{ env.MY_SHELL }}
+    steps:
+      - run: |
+          import platform
+          print(platform.python_version())
+
+  # uses-composite: a local composite action with required, optional and
+  # defaulted inputs, outputs and GITHUB_ENV.
+  uses-composite:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/uses-composite/composite_action
+      id: composite
+      with:
+        test_input_required: 'test_input_required_value'
+        test_input_optional: 'test_input_optional_value'
+        test_input_optional_with_default_overriden: 'test_input_optional_with_default_overriden'
+        test_input_required_with_default: 'test_input_optional_value'
+        test_input_required_with_default_overriden: 'test_input_required_with_default_overriden'
+        secret_input: ${{secrets.test_input_optional || 'NO SUCH SECRET'}}
+      env:
+        secret_input: ${{secrets.test_input_optional || 'NO SUCH SECRET'}}
+    - if: steps.composite.outputs.test_output != 'test_output_value'
+      run: |
+        echo "steps.composite.outputs.test_output=${{ steps.composite.outputs.test_output }}"
+        exit 1
+    - run: |
+        echo "steps.composite.outputs.secret_output=${{ steps.composite.outputs.secret_output }}"
+        [[ "${{steps.composite.outputs.secret_output == format('{0}/{0}', secrets.test_input_optional || 'NO SUCH SECRET')}}" = "true" ]] || exit 1
+      shell: bash
+    - run: |
+        echo "steps.composite.outputs.secret_output=$COMPOSITE_ACTION_ENV_OUTPUT"
+        [[ "${{env.COMPOSITE_ACTION_ENV_OUTPUT == 'my test value' }}" = "true" ]] || exit 1
+      shell: bash
+
+    # Now test again with default values
+    - uses: ./act/uses-composite/composite_action
+      id: composite2
+      with:
+        test_input_required: 'test_input_required_value'
+        test_input_optional_with_default_overriden: 'test_input_optional_with_default_overriden'
+        test_input_required_with_default_overriden: 'test_input_required_with_default_overriden'
+
+    - if: steps.composite2.outputs.test_output != 'test_output_value'
+      run: |
+        echo "steps.composite.outputs.test_output=${{ steps.composite2.outputs.test_output }}"
+        exit 1
+
+  # uses-nested-composite: a composite calling setup-node and another
+  # composite.
+  uses-nested-composite:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/uses-nested-composite/composite_action2
+      with:
+        test_input_optional: Test
+    - run: |
+        echo "steps.composite.outputs.secret_output=$COMPOSITE_ACTION_ENV_OUTPUT"
+        [[ "${{env.COMPOSITE_ACTION_ENV_OUTPUT == 'my test value' }}" = "true" ]] || exit 1
+      shell: bash
+
+  # local-action-dockerfile: Docker actions built from a Dockerfile in the
+  # job, with inputs, args, env, outputs and GITHUB_ENV. Adapted: without
+  # its last step, a directory with only a Dockerfile, which act accepts and
+  # GitHub does not (an action needs action.yml).
+  local-action-dockerfile:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/actions/docker-local
+      id: dockerlocal
+      with:
+        who-to-greet: 'Mona the Octocat'
+    - run: '[[ "${{ env.SOMEVAR }}" == "Mona the Octocat" ]]'
+    - run: '[ "${SOMEVAR}" = "Not Mona" ] || exit 1'
+      env:
+        SOMEVAR: 'Not Mona'
+    - run: '[[ "${{ steps.dockerlocal.outputs.whoami }}" == "Mona the Octocat" ]]'
+    # Test if overriding args doesn't leak inputs
+    - uses: ./act/actions/docker-local-noargs
+      with:
+        args: ${{format('"{0}"', 'Mona is not the Octocat') }}
+        who-to-greet: 'Mona the Octocat'
+    - run: '[[ "${{ env.SOMEVAR }}" == "Mona is not the Octocat" ]]'
+
+  # local-action-js: a local JavaScript action on node20. Adapted: node12
+  # and node16 dropped; GitHub runs neither any more.
+  local-action-js:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/actions/node20
+      with:
+        who-to-greet: 'Mona the Octocat'
