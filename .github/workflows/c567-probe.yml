@@ -1,0 +1,56 @@
+# Probe for runnerli/runner issue 567 (test branch only, delete after).
+on:
+  push:
+    branches: [compat-567]
+    paths: ['**/c567-probe.yml']
+jobs:
+  egress:
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    steps:
+      - run: |
+          echo "ref=${{ github.ref }} event=${{ github.event_name }}"
+          getent hosts nodejs.org || echo "getent nodejs.org failed: $?"
+          getent hosts registry.npmjs.org || echo "getent registry.npmjs.org failed: $?"
+          getent hosts github.com || echo "getent github.com failed: $?"
+          curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://nodejs.org/dist/index.json || true
+  coe:
+    continue-on-error: true
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    outputs:
+      before: ${{ steps.b.outputs.v }}
+      after: ${{ steps.a.outputs.v }}
+    steps:
+      - id: b
+        run: echo v=set >> "$GITHUB_OUTPUT"
+      - run: exit 1
+      - id: a
+        if: failure()
+        run: echo v=failure-ran >> "$GITHUB_OUTPUT"
+  plain:
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    outputs:
+      before: ${{ steps.b.outputs.v }}
+    steps:
+      - id: b
+        run: echo v=set >> "$GITHUB_OUTPUT"
+      - run: exit 1
+  mid:
+    needs: plain
+    if: success() || failure()
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    steps:
+      - run: echo mid ran
+  next:
+    needs: mid
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    steps:
+      - run: echo next ran
+  report:
+    needs: [coe, plain, mid]
+    if: always()
+    runs-on: ${{ github.server_url == 'https://github.com' && 'runnerli' || 'ubuntu-latest' }}
+    steps:
+      - run: |
+          echo "coe.result=${{ needs.coe.result }} before=${{ needs.coe.outputs.before }} after=${{ needs.coe.outputs.after }}"
+          echo "plain.result=${{ needs.plain.result }} before=${{ needs.plain.outputs.before }}"
+          echo "mid.result=${{ needs.mid.result }}"
