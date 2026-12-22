@@ -2,7 +2,8 @@
 # commit 9ae6f100, MIT; the notice is in act/LICENSE). Forgejo's runner is
 # built on act, so the same cases cover Forgejo Actions and GitHub Actions.
 # Each job is one act case (or one job of it) and is named after it; a case
-# fails its job on a wrong result, so the run's conclusion is the result.
+# fails its job on a wrong result. The cases at the end expect failed jobs,
+# so the release tool judges the run by its jobs (ACT_EXPECTED_FAILURES).
 #
 # Adapted everywhere: the trigger (workflow_dispatch only, so a push or a
 # fork's pull request takes no slot), runs-on (the dispatched label; act's
@@ -650,13 +651,14 @@ jobs:
 
   # if-expressions: success() and failure() steps around a failed step; the
   # job fails, a job that needs it is skipped. Adapted: the skipped job exits
-  # 1, so running it fails the case.
+  # 1, so running it fails the case; the first `if: failure()` step runs a
+  # command instead of the root action `./`, which the copies do not have.
   if-expressions:
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # - run: exit 1
-      - uses: ./
+      - run: echo "Shouldn't run0"
         if: failure()
       - run: echo Success
         shell: bash
@@ -680,7 +682,9 @@ jobs:
       - run: exit 1
 
   # job-status-check: jobs with `if: success() || failure()` run after a
-  # failed job; a job that needs only them is skipped.
+  # failed job; a job that needs only them is skipped. Forgejo's runner runs
+  # job-status-check-next, which then fails (runner-test/demo run 158):
+  # expected there (docs/design.md, issue 567).
   job-status-check-fail:
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
@@ -722,7 +726,8 @@ jobs:
           [[ "${{ matrix.val }}" = "success" ]] || exit 1
 
   # post-step-failure-is-job-failure: a JavaScript action whose post step
-  # fails fails the job.
+  # fails fails the job. Forgejo's runner leaves the job green (run 158):
+  # expected there (docs/design.md, issue 567).
   post-step-failure-is-job-failure:
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
