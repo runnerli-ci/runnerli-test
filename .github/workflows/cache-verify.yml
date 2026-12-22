@@ -19,7 +19,7 @@ env:
 
 jobs:
   verify:
-    runs-on: runnerli-large
+    runs-on: runnerli
     timeout-minutes: 45
     steps:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
