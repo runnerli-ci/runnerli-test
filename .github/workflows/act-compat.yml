@@ -598,6 +598,7 @@ jobs:
     uses: ./.github/workflows/act-compat-reusable.yml
     with:
       runner: ${{ inputs.runner || 'runnerli' }}
+      caller_event: ${{ github.event_name }}
       string_required: string
       bool_required: ${{ true }}
       number_required: 1

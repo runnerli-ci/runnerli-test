@@ -12,6 +12,12 @@ on:
         required: false
         type: string
         default: runnerli
+      # Added: the caller's event, the workaround docs.runner.li gives
+      # Forgejo users for the event_name difference below.
+      caller_event:
+        required: false
+        type: string
+        default: ""
       string_required:
         required: true
         type: string
@@ -97,6 +103,11 @@ jobs:
       run: |
         echo github.event_name=${{ github.event_name }}
         [[ "${{ github.event_name == 'workflow_call' }}" = "true" ]] || exit 1
+
+    - name: the caller's event arrives as an input
+      run: |
+        echo inputs.caller_event=${{ inputs.caller_event }}
+        [[ "${{ inputs.caller_event == 'workflow_dispatch' }}" = "true" ]] || exit 1
 
     - name: test output
       id: output_test
