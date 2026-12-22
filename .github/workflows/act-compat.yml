@@ -371,11 +371,10 @@ jobs:
   # services: a service with health options and a published port, and the
   # job.services context. Adapted: the case only echoed; it now also checks
   # the published port answers on localhost, as GitHub documents for jobs
-  # outside a container. GitHub only for now: Forgejo's runner starts no
-  # service for a job without `container:` (runner-test/demo run 208;
-  # runnerli/runner issue 562). Remove the `if` with the fix.
+  # outside a container. Forgejo's runner started no service for a job
+  # without `container:` (runner-test/demo run 208; runnerli/runner
+  # issue 562) until forgejo-runner patch 0003.
   services:
-    if: github.server_url == 'https://github.com'
     runs-on: ${{ inputs.runner || 'runnerli' }}
     services:
       postgres:
@@ -637,12 +636,10 @@ jobs:
   # local-action-dockerfile: Docker actions built from a Dockerfile in the
   # job, with inputs, args, env, outputs and GITHUB_ENV. Adapted: without
   # its last step, a directory with only a Dockerfile, which act accepts and
-  # GitHub does not (an action needs action.yml). GitHub only for now: on
-  # Forgejo's runner a Docker action cannot write GITHUB_OUTPUT or GITHUB_ENV
-  # (runner-test/demo run 209; runnerli/runner issue 563). Remove the `if`
-  # with the fix.
+  # GitHub does not (an action needs action.yml). On Forgejo's runner a
+  # Docker action could not write GITHUB_OUTPUT or GITHUB_ENV (runner-test/demo
+  # run 209; runnerli/runner issue 563) until forgejo-runner patch 0003.
   local-action-dockerfile:
-    if: github.server_url == 'https://github.com'
     runs-on: ${{ inputs.runner || 'runnerli' }}
     defaults:
       run:
@@ -770,8 +767,8 @@ jobs:
           [[ "${{ matrix.val }}" = "success" ]] || exit 1
 
   # post-step-failure-is-job-failure: a JavaScript action whose post step
-  # fails fails the job. Forgejo's runner leaves the job green (run 158):
-  # expected there (docs/design.md, issue 567).
+  # fails fails the job, on both forges: Forgejo's runner left it green (run
+  # 158) until forgejo-runner patch 0004 (issue 582).
   post-step-failure-is-job-failure:
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
