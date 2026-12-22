@@ -629,3 +629,134 @@ jobs:
     - uses: ./act/actions/node20
       with:
         who-to-greet: 'Mona the Octocat'
+
+  # Cases that expect a failure (issue 567). The jobs in ACT_EXPECTED_FAILURES
+  # (tools/release/release.py) must fail, so the run itself is red by design:
+  # the release tool checks every job's result instead, those jobs failed and
+  # no other job did. A job-level `continue-on-error` cannot keep the run
+  # green, as Forgejo's runner ignores it (runner-test/demo run 157).
+
+  # fail: a failing step in a container job fails the job. Adapted: a step
+  # first checks the container env arrived, so the job fails at the grep.
+  fail:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container:
+      image: node:24-bookworm-slim
+      env:
+        TEST_ENV: test-value
+    steps:
+      - run: echo ${TEST_ENV} | grep test-value
+      - run: echo ${TEST_ENV} | grep bazooka
+
+  # if-expressions: success() and failure() steps around a failed step; the
+  # job fails, a job that needs it is skipped. Adapted: the skipped job exits
+  # 1, so running it fails the case.
+  if-expressions:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # - run: exit 1
+      - uses: ./
+        if: failure()
+      - run: echo Success
+        shell: bash
+      - run: echo Success
+        if: success()
+        shell: bash
+      - run: exit 1
+        shell: bash
+      - run: echo "Shouldn't run"
+        if: success()
+        shell: bash
+      - run: echo "Shouldn't run2"
+        shell: bash
+      - run: echo expected to run
+        if: failure()
+        shell: bash
+  if-expressions-next:
+    needs: if-expressions
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - run: exit 1
+
+  # job-status-check: jobs with `if: success() || failure()` run after a
+  # failed job; a job that needs only them is skipped.
+  job-status-check-fail:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 1
+  job-status-check-suc1:
+    if: success() || failure()
+    needs:
+    - job-status-check-fail
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 0
+  job-status-check-suc2:
+    if: success() || failure()
+    needs:
+    - job-status-check-fail
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 0
+  job-status-check-next:
+    needs:
+    - job-status-check-suc1
+    - job-status-check-suc2
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: echo should never reach here
+    - run: exit 1
+
+  # matrix-exitcode: with fail-fast off, one leg fails and the other passes.
+  matrix-exitcode:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    strategy:
+      matrix:
+        val: ["success", "failure"]
+      fail-fast: false
+    steps:
+      - name: test
+        run: |
+          echo "Expected job result: ${{ matrix.val }}"
+          [[ "${{ matrix.val }}" = "success" ]] || exit 1
+
+  # post-step-failure-is-job-failure: a JavaScript action whose post step
+  # fails fails the job.
+  post-step-failure-is-job-failure:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./act/post-step-failure-is-job-failure/post-step-failure
+
+  # ensure-post-steps: the post steps of actions inside a composite run, and
+  # the failing one fails the job.
+  ensure-post-steps:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./act/ensure-post-steps/action-composite/
+
+  # uses-composite-with-error: a failing step in a composite stops it and
+  # fails the job; a later `if: failure()` step runs.
+  uses-composite-with-error:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/uses-composite-with-error/composite_action2
+    - run: echo should run
+      if: failure()
+    - run: echo should not run
+
+  # composite-fail-with-output: a failed composite with continue-on-error
+  # still sets the output its steps wrote before the failure. Passes.
+  composite-fail-with-output:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/actions/composite-fail-with-output
+      id: composite-fail-with-output
+      continue-on-error: true
+    - run: |
+        echo ${{steps.composite-fail-with-output.outputs.customoutput}}
+        exit ${{steps.composite-fail-with-output.outputs.customoutput == 'my-customoutput-green' && '0' || '1'}}

@@ -1,0 +1,13 @@
+# Copied from nektos/act pkg/runner/testdata/ensure-post-steps/action-post/action.yml at 9ae6f100 (MIT, see LICENSE in the act directory)
+# Adapted: node16 became node20; GitHub runs node16 no more.
+name: "action post"
+description: "action post"
+inputs:
+  fail:
+    description: "true if this should fail"
+    required: false
+    default: "false"
+runs:
+  using: node20
+  main: "./main.js"
+  post: "./post.js"

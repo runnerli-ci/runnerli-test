@@ -1,0 +1,12 @@
+# Copied from nektos/act pkg/runner/testdata/uses-composite-with-error/composite_action2/action.yml at 9ae6f100 (MIT, see LICENSE in the act directory)
+---
+name: "Test Composite Action"
+description: "Test action uses composite"
+
+runs:
+  using: "composite"
+  steps:
+  - run: exit 1
+    shell: bash
+  - run: echo should not run in composite steps
+    shell: bash
