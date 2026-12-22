@@ -575,6 +575,43 @@ jobs:
         echo "steps.composite.outputs.test_output=${{ steps.composite2.outputs.test_output }}"
         exit 1
 
+  # uses-composite-with-inputs: a composite input whose default is another
+  # input, `${{ inputs.some }}`. Adapted: without the nested composite and
+  # the remote one, which use nektos/act-test-actions outside `actions/*`.
+  uses-composite-with-inputs:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - id: set-output
+      run: echo "var=value" >> "$GITHUB_OUTPUT"
+    - name: use simple composite action
+      uses: ./act/uses-composite-with-inputs/action
+      with:
+        some: ${{ steps.set-output.outputs.var }}
+
+  # uses-workflow: a local reusable workflow (act-compat-reusable.yml) with
+  # typed inputs, defaults, a secret and an output read through needs.
+  # Adapted: without the `secrets: inherit` caller (it needs a repository
+  # secret) and the callers of the workflows without inputs; the caller
+  # passes its label.
+  uses-workflow:
+    uses: ./.github/workflows/act-compat-reusable.yml
+    with:
+      runner: ${{ inputs.runner || 'runnerli' }}
+      string_required: string
+      bool_required: ${{ true }}
+      number_required: 1
+    secrets:
+      secret: keep_it_private
+  uses-workflow-output:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    needs: uses-workflow
+    steps:
+      - name: output with secrets map
+        run: |
+          echo uses-workflow.output=${{ needs.uses-workflow.outputs.output }}
+          [[ "${{ needs.uses-workflow.outputs.output == 'string' }}" = "true" ]] || exit 1
+
   # uses-nested-composite: a composite calling setup-node and another
   # composite.
   uses-nested-composite:
