@@ -2,7 +2,8 @@
 # commit 9ae6f100, MIT; the notice is in act/LICENSE). Forgejo's runner is
 # built on act, so the same cases cover Forgejo Actions and GitHub Actions.
 # Each job is one act case (or one job of it) and is named after it; a case
-# fails its job on a wrong result, so the run's conclusion is the result.
+# fails its job on a wrong result. The cases at the end expect failed jobs,
+# so the release tool judges the run by its jobs (ACT_EXPECTED_FAILURES).
 #
 # Adapted everywhere: the trigger (workflow_dispatch only, so a push or a
 # fork's pull request takes no slot), runs-on (the dispatched label; act's
@@ -14,7 +15,8 @@
 #
 # Copies: .forgejo/workflows/act-compat.yml in runner-test/demo (Forgejo test
 # instance) and .github/workflows/act-compat.yml in runnerli-ci/runnerli-test,
-# each with test/ci-suite/act/ as act/. tools/release/release.py runs it
+# each with test/ci-suite/act/ as act/ and act-compat-reusable.yml as
+# .github/workflows/act-compat-reusable.yml. tools/release/release.py runs it
 # before every release (forgejo-act, github-act).
 on:
   workflow_dispatch:
@@ -575,6 +577,49 @@ jobs:
         echo "steps.composite.outputs.test_output=${{ steps.composite2.outputs.test_output }}"
         exit 1
 
+  # uses-composite-with-inputs: a composite input whose default is another
+  # input, `${{ inputs.some }}`. Adapted: without the nested composite and
+  # the remote one, which use nektos/act-test-actions outside `actions/*`.
+  # Forgejo only: GitHub's runner refuses the default when it loads the
+  # action, "Unrecognized named-value: 'inputs'" (runner 2.338.2,
+  # runnerli-ci/runnerli-test run 50938469763). It is GitHub's unmodified
+  # runner, so an action written for GitHub cannot use the default anyway.
+  uses-composite-with-inputs:
+    if: github.server_url != 'https://github.com'
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - id: set-output
+      run: echo "var=value" >> "$GITHUB_OUTPUT"
+    - name: use simple composite action
+      uses: ./act/uses-composite-with-inputs/action
+      with:
+        some: ${{ steps.set-output.outputs.var }}
+
+  # uses-workflow: a local reusable workflow (act-compat-reusable.yml) with
+  # typed inputs, defaults, a secret and an output read through needs.
+  # Adapted: without the `secrets: inherit` caller (it needs a repository
+  # secret) and the callers of the workflows without inputs; the caller
+  # passes its label.
+  uses-workflow:
+    uses: ./.github/workflows/act-compat-reusable.yml
+    with:
+      runner: ${{ inputs.runner || 'runnerli' }}
+      caller_event: ${{ github.event_name }}
+      string_required: string
+      bool_required: ${{ true }}
+      number_required: 1
+    secrets:
+      secret: keep_it_private
+  uses-workflow-output:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    needs: uses-workflow
+    steps:
+      - name: output with secrets map
+        run: |
+          echo uses-workflow.output=${{ needs.uses-workflow.outputs.output }}
+          [[ "${{ needs.uses-workflow.outputs.output == 'string' }}" = "true" ]] || exit 1
+
   # uses-nested-composite: a composite calling setup-node and another
   # composite.
   uses-nested-composite:
@@ -629,3 +674,138 @@ jobs:
     - uses: ./act/actions/node20
       with:
         who-to-greet: 'Mona the Octocat'
+
+  # Cases that expect a failure (issue 567). The jobs in ACT_EXPECTED_FAILURES
+  # (tools/release/release.py) must fail, so the run itself is red by design:
+  # the release tool checks every job's result instead, those jobs failed and
+  # no other job did. A job-level `continue-on-error` cannot keep the run
+  # green, as Forgejo's runner ignores it (runner-test/demo run 157).
+
+  # fail: a failing step in a container job fails the job. Adapted: a step
+  # first checks the container env arrived, so the job fails at the grep.
+  fail:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    container:
+      image: node:24-bookworm-slim
+      env:
+        TEST_ENV: test-value
+    steps:
+      - run: echo ${TEST_ENV} | grep test-value
+      - run: echo ${TEST_ENV} | grep bazooka
+
+  # if-expressions: success() and failure() steps around a failed step; the
+  # job fails, a job that needs it is skipped. Adapted: the skipped job exits
+  # 1, so running it fails the case; the first `if: failure()` step runs a
+  # command instead of the root action `./`, which the copies do not have.
+  if-expressions:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # - run: exit 1
+      - run: echo "Shouldn't run0"
+        if: failure()
+      - run: echo Success
+        shell: bash
+      - run: echo Success
+        if: success()
+        shell: bash
+      - run: exit 1
+        shell: bash
+      - run: echo "Shouldn't run"
+        if: success()
+        shell: bash
+      - run: echo "Shouldn't run2"
+        shell: bash
+      - run: echo expected to run
+        if: failure()
+        shell: bash
+  if-expressions-next:
+    needs: if-expressions
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - run: exit 1
+
+  # job-status-check: jobs with `if: success() || failure()` run after a
+  # failed job; a job that needs only them is skipped. Forgejo's runner runs
+  # job-status-check-next, which then fails (runner-test/demo run 158):
+  # expected there (docs/design.md, issue 567).
+  job-status-check-fail:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 1
+  job-status-check-suc1:
+    if: success() || failure()
+    needs:
+    - job-status-check-fail
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 0
+  job-status-check-suc2:
+    if: success() || failure()
+    needs:
+    - job-status-check-fail
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: exit 0
+  job-status-check-next:
+    needs:
+    - job-status-check-suc1
+    - job-status-check-suc2
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - run: echo should never reach here
+    - run: exit 1
+
+  # matrix-exitcode: with fail-fast off, one leg fails and the other passes.
+  matrix-exitcode:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    strategy:
+      matrix:
+        val: ["success", "failure"]
+      fail-fast: false
+    steps:
+      - name: test
+        run: |
+          echo "Expected job result: ${{ matrix.val }}"
+          [[ "${{ matrix.val }}" = "success" ]] || exit 1
+
+  # post-step-failure-is-job-failure: a JavaScript action whose post step
+  # fails fails the job. Forgejo's runner leaves the job green (run 158):
+  # expected there (docs/design.md, issue 567).
+  post-step-failure-is-job-failure:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./act/post-step-failure-is-job-failure/post-step-failure
+
+  # ensure-post-steps: the post steps of actions inside a composite run, and
+  # the failing one fails the job.
+  ensure-post-steps:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./act/ensure-post-steps/action-composite/
+
+  # uses-composite-with-error: a failing step in a composite stops it and
+  # fails the job; a later `if: failure()` step runs.
+  uses-composite-with-error:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/uses-composite-with-error/composite_action2
+    - run: echo should run
+      if: failure()
+    - run: echo should not run
+
+  # composite-fail-with-output: a failed composite with continue-on-error
+  # still sets the output its steps wrote before the failure. Passes.
+  composite-fail-with-output:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: ./act/actions/composite-fail-with-output
+      id: composite-fail-with-output
+      continue-on-error: true
+    - run: |
+        echo ${{steps.composite-fail-with-output.outputs.customoutput}}
+        exit ${{steps.composite-fail-with-output.outputs.customoutput == 'my-customoutput-green' && '0' || '1'}}
