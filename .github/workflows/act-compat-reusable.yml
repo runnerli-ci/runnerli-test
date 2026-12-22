@@ -33,6 +33,12 @@ on:
         required: false
         type: number
         default: ${{ 1 }}
+    # Adapted: act takes a secret the workflow does not declare; GitHub
+    # refuses the caller ("Invalid secret, secret is not defined in the
+    # referenced workflow", runnerli-ci/runnerli-test run 50937958321).
+    secrets:
+      secret:
+        required: true
     outputs:
       output:
         description: "A workflow output"
@@ -77,10 +83,20 @@ jobs:
         echo secrets.secret=${{ secrets.secret }}
         [[ "${{ secrets.secret == 'keep_it_private' }}" = "true" ]] || exit 1
 
+    # Adapted: GitHub only. Forgejo (17.0.4, runner v13.2.1) names the event
+    # `workflow_call` in a called job, not the caller's (runner-test/demo run
+    # 211); the next step holds that, so a change on Forgejo shows here.
     - name: test github.event_name is never workflow_call
+      if: github.server_url == 'https://github.com'
       run: |
         echo github.event_name=${{ github.event_name }}
         [[ "${{ github.event_name != 'workflow_call' }}" = "true" ]] || exit 1
+
+    - name: Forgejo names the event workflow_call
+      if: github.server_url != 'https://github.com'
+      run: |
+        echo github.event_name=${{ github.event_name }}
+        [[ "${{ github.event_name == 'workflow_call' }}" = "true" ]] || exit 1
 
     - name: test output
       id: output_test
