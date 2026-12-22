@@ -14,7 +14,8 @@
 #
 # Copies: .forgejo/workflows/act-compat.yml in runner-test/demo (Forgejo test
 # instance) and .github/workflows/act-compat.yml in runnerli-ci/runnerli-test,
-# each with test/ci-suite/act/ as act/. tools/release/release.py runs it
+# each with test/ci-suite/act/ as act/ and act-compat-reusable.yml as
+# .github/workflows/act-compat-reusable.yml. tools/release/release.py runs it
 # before every release (forgejo-act, github-act).
 on:
   workflow_dispatch:
