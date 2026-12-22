@@ -578,7 +578,12 @@ jobs:
   # uses-composite-with-inputs: a composite input whose default is another
   # input, `${{ inputs.some }}`. Adapted: without the nested composite and
   # the remote one, which use nektos/act-test-actions outside `actions/*`.
+  # Forgejo only: GitHub's runner refuses the default when it loads the
+  # action, "Unrecognized named-value: 'inputs'" (runner 2.338.2,
+  # runnerli-ci/runnerli-test run 50938469763). It is GitHub's unmodified
+  # runner, so an action written for GitHub cannot use the default anyway.
   uses-composite-with-inputs:
+    if: github.server_url != 'https://github.com'
     runs-on: ${{ inputs.runner || 'runnerli' }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
