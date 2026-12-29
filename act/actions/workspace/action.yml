@@ -1,0 +1,6 @@
+# Not copied from nektos/act: our own docker-workspace case of act-compat.yml.
+name: workspace
+description: Reads and writes the job's workspace, by relative path and GITHUB_WORKSPACE
+runs:
+  using: docker
+  image: Dockerfile
