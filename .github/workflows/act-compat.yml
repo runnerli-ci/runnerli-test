@@ -70,6 +70,22 @@ jobs:
           entrypoint: /bin/echo
           args: ${{github.event_name}}
 
+  # docker-workspace: not an act case. A docker:// step and a Docker action
+  # see the job's files, by relative path and by GITHUB_WORKSPACE, and their
+  # files reach the next step. Forgejo's runner gave the step an empty
+  # directory (forgejo-runner patch 0005).
+  docker-workspace:
+    runs-on: ${{ inputs.runner || 'runnerli' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: mkdir -p sub && echo from-job > sub/file
+      - uses: docker://node:24-bookworm-slim
+        with:
+          entrypoint: /bin/sh
+          args: -ec "grep -qx from-job sub/file; grep -qx from-job $GITHUB_WORKSPACE/sub/file; echo from-step > sub/back-step"
+      - uses: ./act/actions/workspace
+      - run: grep -qx from-step sub/back-step && grep -qx from-action sub/back-action
+
   # outputs: step outputs become job outputs, read through needs.
   outputs-set:
     runs-on: ${{ inputs.runner || 'runnerli' }}
